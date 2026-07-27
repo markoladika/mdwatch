@@ -60,7 +60,7 @@ dark or whatever the system is doing.
 
 ## The message it builds
 
-```
+`````
 [MDWatch] REQUIREMENTS.md
 
 **Working directory:** `/Users/you/dev/mdwatch`
@@ -85,7 +85,7 @@ dark or whatever the system is doing.
 ````
 
 **Instruction:** Implement REQ-712 behind the editor adapter. Write the test first.
-```
+`````
 
 The working directory and the file path are both stated, because an agent's working
 directory is often not the file's repository. The instruction comes last, closest to the
