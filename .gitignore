@@ -1,0 +1,12 @@
+# Build output
+.build/
+build/
+*.app
+*.dmg
+
+# Node (used only to bundle the source editor into Resources/)
+node_modules/
+package-lock.json
+
+# macOS
+.DS_Store

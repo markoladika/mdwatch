@@ -1,0 +1,19 @@
+{
+  "name": "mdwatch-web",
+  "private": true,
+  "description": "Web-layer assets. Bundled offline into Resources/ — REQ-303, no CDN.",
+  "scripts": {
+    "build": "esbuild source-editor.js --bundle --format=iife --global-name=MDWSource --minify --outfile=../Resources/cm-markdown.min.js"
+  },
+  "dependencies": {
+    "@codemirror/commands": "^6.10.4",
+    "@codemirror/lang-markdown": "^6.3.4",
+    "@codemirror/language": "^6.11.3",
+    "@codemirror/state": "^6.5.2",
+    "@codemirror/view": "^6.38.6",
+    "@lezer/highlight": "^1.2.3"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.12"
+  }
+}

@@ -1,0 +1,112 @@
+import AppKit
+
+// REQ-1409 — standard macOS shortcuts, unmodified.
+// Moved out of AppDelegate (main.swift:403) so the composition root stays wiring only.
+
+public enum MainMenu {
+
+    public struct Actions {
+        public let addFiles: Selector
+        public let save: Selector
+        public let newContainer: Selector
+        public let toggleSidebar: Selector
+        public let settings: Selector
+        public let sendToAgent: Selector
+        public let zoomIn: Selector
+        public let zoomOut: Selector
+        public let zoomReset: Selector
+        public let target: AnyObject
+
+        public init(addFiles: Selector, save: Selector, newContainer: Selector,
+                    toggleSidebar: Selector, settings: Selector, sendToAgent: Selector,
+                    zoomIn: Selector, zoomOut: Selector, zoomReset: Selector,
+                    target: AnyObject) {
+            self.sendToAgent = sendToAgent
+            self.zoomIn = zoomIn
+            self.zoomOut = zoomOut
+            self.zoomReset = zoomReset
+            self.addFiles = addFiles
+            self.save = save
+            self.newContainer = newContainer
+            self.toggleSidebar = toggleSidebar
+            self.settings = settings
+            self.target = target
+        }
+    }
+
+    public static func build(_ actions: Actions) -> NSMenu {
+        let main = NSMenu()
+
+        let appItem = NSMenuItem()
+        main.addItem(appItem)
+        let app = NSMenu()
+        app.addItem(withTitle: "About MDWatch",
+                    action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
+                    keyEquivalent: "")
+        app.addItem(.separator())
+        let prefs = NSMenuItem(title: "Settings…", action: actions.settings, keyEquivalent: ",")
+        prefs.target = actions.target
+        app.addItem(prefs)
+        app.addItem(.separator())
+        app.addItem(withTitle: "Hide MDWatch",
+                    action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        app.addItem(withTitle: "Quit MDWatch",
+                    action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu = app
+
+        let fileItem = NSMenuItem()
+        main.addItem(fileItem)
+        let file = NSMenu(title: "File")
+        let newC = NSMenuItem(title: "New Container…", action: actions.newContainer, keyEquivalent: "n")
+        newC.target = actions.target
+        file.addItem(newC)
+        let add = NSMenuItem(title: "Add Files…", action: actions.addFiles, keyEquivalent: "o")
+        add.target = actions.target
+        file.addItem(add)
+        let save = NSMenuItem(title: "Save", action: actions.save, keyEquivalent: "s")
+        save.target = actions.target
+        file.addItem(save)
+        fileItem.submenu = file
+
+        let editItem = NSMenuItem()
+        main.addItem(editItem)
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All",
+                     action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        edit.addItem(.separator())
+        // REQ-1609
+        let send = NSMenuItem(title: "Send to Agent…", action: actions.sendToAgent,
+                              keyEquivalent: "A")
+        send.keyEquivalentModifierMask = [.command, .shift]
+        send.target = actions.target
+        edit.addItem(send)
+        editItem.submenu = edit
+
+        // REQ-1404 — sidebar toggle, standard shortcut.
+        let viewItem = NSMenuItem()
+        main.addItem(viewItem)
+        let view = NSMenu(title: "View")
+        let toggle = NSMenuItem(title: "Toggle Sidebar",
+                                action: actions.toggleSidebar, keyEquivalent: "\\")
+        toggle.target = actions.target
+        view.addItem(toggle)
+        view.addItem(.separator())
+        // REQ-1506 — standard zoom shortcuts (REQ-1409).
+        for (title, key, action) in [("Zoom In", "+", actions.zoomIn),
+                                     ("Zoom Out", "-", actions.zoomOut),
+                                     ("Actual Size", "0", actions.zoomReset)] {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            item.target = actions.target
+            view.addItem(item)
+        }
+        viewItem.submenu = view
+
+        return main
+    }
+}

@@ -1,0 +1,543 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<!-- Declared before CSS so the UA styles form controls and scrollbars correctly
+     from the first paint, and never flashes light. -->
+<meta name="color-scheme" content="light dark">
+<link rel="stylesheet" href="toastui-editor.min.css">
+<style>
+  /* DESIGN.md — tokens. One source of truth (REQ-1401); no hard-coded colours below. */
+  :root {
+    --surface:        #FDFCFA;
+    --surface-raised: #FFFFFF;
+    --surface-sunken: #F4F2EE;
+    --border:         #E7E3DC;
+    --text-primary:   #1E1D1B;
+    --text-muted:     #6D6963;
+    --accent-wash:    #EFEBFA;
+    --accent-line:    #C7BAEC;
+    --accent-deep:    #6B5AA8;
+    color-scheme: light;      /* UA chrome: caret, selection, scrollbars, textarea */
+    --doc-size:       16px;   /* scaled by --zoom (REQ-1506) */
+    --zoom:           1;
+    --gutter:         48px;
+    --doc-leading:    1.69;   /* DESIGN.md §3.1 — 16/27 */
+    --measure:        68ch;   /* REQ-1402 / REQ-1411 */
+  }
+  /* Dark. Not inverted light: warm charcoal, desaturated accent.
+     DESIGN.md §14 carries the principles. */
+  [data-theme="dark"] {
+    color-scheme: dark;       /* WITHOUT THIS the textarea keeps a light caret,
+                                 light selection and a light scrollbar (REQ-1505) */
+    --surface:        #191A1C;
+    --surface-raised: #212326;
+    --surface-sunken: #141517;
+    --border:         #2D3034;
+    --text-primary:   #ECEAE6;
+    --text-muted:     #9C9891;
+    --accent-wash:    #262338;
+    --accent-line:    #4C4370;
+    --accent-deep:    #B7A8E4;
+  }
+
+  /* Until setTheme() runs, follow the system. Prevents a light flash on launch. */
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      color-scheme: dark;
+      --surface:        #191A1C;
+      --surface-raised: #212326;
+      --surface-sunken: #141517;
+      --border:         #2D3034;
+      --text-primary:   #ECEAE6;
+      --text-muted:     #9C9891;
+      --accent-wash:    #262338;
+      --accent-line:    #4C4370;
+      --accent-deep:    #B7A8E4;
+    }
+  }
+
+  html, body { margin:0; padding:0; height:100%; background: var(--surface); }
+
+  /* Selection is a UA surface too — tie it to the accent in both themes. */
+  ::selection { background: var(--accent-line); color: var(--text-primary); }
+  #app { height: 100vh; }
+
+  #placeholder {
+    display:flex; align-items:center; justify-content:center; height:100vh;
+    color: var(--text-muted);
+    font: 13px -apple-system, system-ui, sans-serif;
+    background: var(--surface);
+  }
+
+  /* DM4 — depth via surface lightness, not shadow. Shadows are invisible on dark. */
+  .toastui-editor-defaultUI { border: none; height: 100% !important; background: var(--surface); }
+  .toastui-editor-main { background: var(--surface); }
+  .toastui-editor-md-container,
+  .toastui-editor-ww-container { background: var(--surface-raised); }
+
+  /* REQ-1405 — the formatting toolbar stays, scaled down. `zoom` shrinks layout as well
+     as paint, so the sprite icons scale correctly without recomputing background-size. */
+  .toastui-editor-defaultUI-toolbar {
+    zoom: 0.78;
+    background: var(--surface-sunken);
+    border-bottom: 1px solid var(--border);
+  }
+
+  /* Mode lives in the native toolbar (REQ-1109), so Toast UI's own switch goes. */
+  .toastui-editor-mode-switch { display: none !important; }
+
+  /* BUG-1: MD mode must show SOURCE ONLY. Toast UI's markdown mode ships a preview
+     pane and a Write/Preview tab bar; our Preview mode is the WYSIWYG view, so both
+     are redundant and made MD mode look like preview. */
+  .toastui-editor-md-preview,
+  .toastui-editor-md-tab-container,
+  .toastui-editor-md-splitter { display: none !important; }
+  .toastui-editor-md-container .toastui-editor { width: 100% !important; }
+
+  /* REQ-1502 — our own raw-source view. Owning it means MD mode is deterministic,
+     and it survives the Tiptap swap (REQ-711), which has no markdown mode either. */
+  #source {
+    display: none;
+    width: 100%;
+    height: 100vh;
+    background: var(--surface-raised);   /* DM4 — the document column is raised */
+    overflow: hidden;
+  }
+  body.mode-markdown #source { display: block; }
+  body.mode-markdown #app   { display: none !important; }
+
+  /* REQ-1402 — the reading column. Capped at every window width. */
+  .toastui-editor-contents,
+  .toastui-editor-md-container .ProseMirror,
+  .toastui-editor-ww-container .ProseMirror {
+    max-width: var(--measure);
+    margin: 0 auto;
+    padding: 24px var(--gutter) 64px;
+    font-size: calc(var(--doc-size) * var(--zoom));
+    line-height: var(--doc-leading);
+    color: var(--text-primary);
+  }
+  .toastui-editor-contents p { margin: 0 0 16px; }
+
+  /* REQ-1517 — everything scales with zoom.
+     Toast UI sets heading and code sizes in PIXELS, so they ignored the container's
+     scaled font-size and only body text zoomed. Restating them in `em` makes the whole
+     document scale from one number. */
+  .toastui-editor-contents h1 { font-size: 1.75em; }
+  .toastui-editor-contents h2 { font-size: 1.40em; }
+  .toastui-editor-contents h3 { font-size: 1.20em; }
+  .toastui-editor-contents h4 { font-size: 1.06em; }
+  .toastui-editor-contents h5,
+  .toastui-editor-contents h6 { font-size: 1.00em; }
+  .toastui-editor-contents h1,
+  .toastui-editor-contents h2,
+  .toastui-editor-contents h3,
+  .toastui-editor-contents h4,
+  .toastui-editor-contents h5,
+  .toastui-editor-contents h6 { margin: 1.4em 0 .4em; line-height: 1.3; border: none; }
+  .toastui-editor-contents code,
+  .toastui-editor-contents pre,
+  .toastui-editor-contents pre code { font-size: .86em; }
+  .toastui-editor-contents table,
+  .toastui-editor-contents li,
+  .toastui-editor-contents blockquote { font-size: 1em; }
+  .toastui-editor-contents img { max-width: 100%; height: auto; }
+  .toastui-editor-contents blockquote {
+    border-left: 3px solid var(--accent-line);
+    padding-left: 16px; margin-left: 0; color: var(--text-muted);
+  }
+  .toastui-editor-contents pre,
+  .toastui-editor-contents code {
+    background: var(--surface-sunken);
+    border-radius: 6px;
+  }
+  .toastui-editor-contents a { color: var(--accent-deep); }
+
+  /* REQ-1614 — selection bubble. Appears on a non-empty selection, near it. */
+  #bubble {
+    position: fixed;
+    display: none;
+    z-index: 9999;
+    background: var(--surface-raised);
+    color: var(--text-primary);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    box-shadow: 0 8px 24px rgb(0 0 0 / .18);
+    padding: 4px;
+    font: 12px -apple-system, system-ui, sans-serif;
+    white-space: nowrap;
+    transition: opacity 120ms ease-out;
+  }
+  #bubble button {
+    all: unset;
+    padding: 5px 10px;
+    border-radius: 5px;
+    cursor: default;
+    color: var(--accent-deep);
+    font-weight: 600;
+  }
+  #bubble button:hover { background: var(--accent-wash); }
+  #bubble .hint { color: var(--text-muted); padding-right: 6px; font-weight: 400; }
+
+  /* ------------------------------------------------------------------ *
+   * REQ-1514 — own every content colour.
+   *
+   * The bundled toastui-editor.min.css contains NO dark rules at all —
+   * `toastui-editor-dark` matches nothing — while hardcoding colour:#222 on
+   * paragraphs, headings and tables, #999 on del/blockquote, and light
+   * backgrounds on pre/code. On a #212326 surface that is invisible text.
+   *
+   * Rather than bundle a second stylesheet we style the content ourselves from
+   * the tokens (REQ-1401). This is also how Tiptap works natively — it ships no
+   * opinionated content styling — so these rules carry over to REQ-711.
+   * ------------------------------------------------------------------ */
+  .toastui-editor-contents,
+  .toastui-editor-contents p,
+  .toastui-editor-contents h1, .toastui-editor-contents h2, .toastui-editor-contents h3,
+  .toastui-editor-contents h4, .toastui-editor-contents h5, .toastui-editor-contents h6,
+  .toastui-editor-contents li,
+  .toastui-editor-contents ul, .toastui-editor-contents ol,
+  .toastui-editor-contents td,
+  .toastui-editor-contents table,
+  .toastui-editor-contents strong,
+  .toastui-editor-contents em { color: var(--text-primary); }
+
+  .toastui-editor-contents del,
+  .toastui-editor-contents blockquote,
+  .toastui-editor-contents blockquote p,
+  .toastui-editor-contents blockquote ol,
+  .toastui-editor-contents blockquote ul { color: var(--text-muted); }
+
+  .toastui-editor-contents blockquote { border-left: 3px solid var(--accent-line); }
+
+  .toastui-editor-contents pre {
+    background-color: var(--surface-sunken);
+    color: var(--text-primary);
+    padding: 12px 16px;
+  }
+  .toastui-editor-contents code,
+  .toastui-editor-contents pre code {
+    background-color: var(--surface-sunken);
+    color: var(--accent-deep);
+  }
+  .toastui-editor-contents pre code { color: var(--text-primary); }
+
+  .toastui-editor-contents table,
+  .toastui-editor-contents th,
+  .toastui-editor-contents td { border-color: var(--border); }
+  .toastui-editor-contents table th,
+  .toastui-editor-contents th p {
+    background-color: var(--surface-sunken);
+    color: var(--text-primary);
+    font-weight: 600;
+  }
+
+  .toastui-editor-contents hr { border-top-color: var(--border); }
+  .toastui-editor-contents ul > li::before { background-color: var(--text-muted); }
+  .toastui-editor-contents ol > li::before { color: var(--text-muted); }
+
+  /* The editor's caret and its own surfaces. */
+  .toastui-editor-ww-container .ProseMirror,
+  .toastui-editor-md-container .ProseMirror {
+    caret-color: var(--accent-deep);
+    color: var(--text-primary);
+  }
+
+  /* Toolbar icons are a dark-on-light sprite with no dark variant shipped —
+     invert them so they are visible on a dark toolbar. */
+  [data-theme="dark"] .toastui-editor-toolbar-icons { filter: invert(1) brightness(1.9); }
+  [data-theme="dark"] .toastui-editor-defaultUI-toolbar button:disabled
+    .toastui-editor-toolbar-icons { opacity: .35; }
+  .toastui-editor-defaultUI-toolbar .toastui-editor-toolbar-divider {
+    background-color: var(--border);
+  }
+  [data-theme="dark"] .toastui-editor-popup,
+  [data-theme="dark"] .toastui-editor-context-menu,
+  [data-theme="dark"] .toastui-editor-dropdown-toolbar {
+    background: var(--surface-raised);
+    color: var(--text-primary);
+    border-color: var(--border);
+  }
+  [data-theme="dark"] .toastui-editor-popup input,
+  [data-theme="dark"] .toastui-editor-popup textarea {
+    background: var(--surface-sunken);
+    color: var(--text-primary);
+    border-color: var(--border);
+  }
+</style>
+</head>
+<body>
+<div id="placeholder">No file selected. Right-click a container to add files.</div>
+<div id="app" style="display:none"></div>
+<div id="source"></div>
+<div id="bubble"><span class="hint"></span><button id="bubble-send">Send to Agent</button></div>
+<script src="toastui-editor-all.min.js"></script>
+<script src="cm-markdown.min.js"></script>
+<script>
+let editor = null;
+let suppressChange = false;     // true while we set content programmatically
+let currentMode = 'preview';    // REQ-1109
+let source = null;              // CodeMirror instance (REQ-1506)
+let zoom = 1;
+// Dirty is measured per mode. Toast UI NORMALISES markdown on round-trip — list
+// markers, escaping, trailing space — so getMarkdown() after a clean load rarely equals
+// the file text. Comparing against the file therefore reported dirty immediately.
+// Each view is compared against ITS OWN baseline instead.
+const baseline = { preview: '', markdown: '' };
+
+// REQ-1618 — a SECOND baseline, set only when a document is loaded and never by a save.
+// The dirty flag asks "is there anything unsaved?"; the agent asks "what did I change in
+// this file?". Saving answers the first and must not erase the second — which is exactly
+// what it was doing, because Send-to-Agent saves first (REQ-1607).
+const sessionBaseline = { preview: '', markdown: '' };
+
+// REQ-1619 — Toast UI keeps normalising for a few frames after setMarkdown. Any change
+// inside this window is the editor settling, not the user typing.
+let settlingUntil = 0;
+const SOURCE_BASE = 13;         // px at 100%
+
+function post(msg){ try { window.webkit.messageHandlers.bridge.postMessage(msg); } catch(e){} }
+
+function isDark(){
+  return document.documentElement.getAttribute('data-theme') === 'dark';
+}
+
+// REQ-1502 — the raw-source view, with Markdown syntax colouring.
+function ensureSource(){
+  if (source) return source;
+  source = MDWSource.create(document.getElementById('source'), {
+    value: '',
+    fontSize: SOURCE_BASE * zoom,
+    onChange: reportChangeIfReal
+  });
+  return source;
+}
+
+function ensureEditor(){
+  if (editor) return;
+  document.getElementById('placeholder').style.display = 'none';
+  const app = document.getElementById('app');
+  app.style.display = 'block';
+  editor = new toastui.Editor({
+    el: app,
+    height: '100%',
+    initialEditType: currentMode === 'markdown' ? 'markdown' : 'wysiwyg',
+    previewStyle: 'tab',   // preview pane is hidden by CSS — MD mode is source only
+    usageStatistics: false,          // REQ-302
+    hideModeSwitch: true,            // our toolbar owns the mode (REQ-1109)
+    theme: isDark() ? 'dark' : 'light',
+    autofocus: false,
+    events: {
+      change: reportChangeIfReal
+    }
+  });
+  applyEditorTheme(isDark());   // the editor is built after setTheme may have run
+}
+
+// Called from Swift to load a document.
+function loadDoc(markdown){
+  ensureEditor();
+  suppressChange = true;
+  editor.setMarkdown(markdown, false);
+  ensureSource().value = markdown;      // must be INSIDE the suppressed window
+  baseline.markdown = markdown;
+  baseline.preview = editor.getMarkdown();   // the editor's OWN normalised form
+  sessionBaseline.markdown = baseline.markdown;
+  sessionBaseline.preview = baseline.preview;
+  settlingUntil = Date.now() + 400;          // REQ-1619
+  suppressChange = false;
+  post({type:'loaded'});
+}
+
+// BUG — switching files prompted "save changes?" with nothing edited.
+//
+// Two causes: the CodeMirror assignment above sat outside the suppressed window, so
+// loading a document fired its change listener; and Toast UI emits `change`
+// asynchronously after setMarkdown, so a boolean flag cannot cover it either.
+//
+// Fix: the flag guards the synchronous window, and CONTENT is the authority —
+// an edit only counts if the text actually differs from what was loaded. Same
+// reasoning as REQ-203, which compares content rather than trusting a flag.
+function isClean(){
+  return currentMarkdown() === baseline[currentMode === 'markdown' ? 'markdown' : 'preview'];
+}
+
+let dirtyTimer = null;
+
+/// REQ-1623 — comparing content means serialising the document, which is expensive on a
+/// large file. Coalesce bursts of change events instead of doing it per keystroke.
+function reportChangeIfReal(){
+  if (suppressChange) return;
+  clearTimeout(dirtyTimer);
+  dirtyTimer = setTimeout(reportChangeNow, 150);
+}
+
+function reportChangeNow(){
+  const key = currentMode === 'markdown' ? 'markdown' : 'preview';
+  const now = currentMarkdown();
+
+  // REQ-1619 — still settling: this is the editor renormalising its own output, not an
+  // edit. Rebase both baselines and stay clean.
+  if (Date.now() < settlingUntil) {
+    baseline[key] = now;
+    sessionBaseline[key] = now;
+    post({type:'clean'});
+    return;
+  }
+
+  post({type: now === baseline[key] ? 'clean' : 'dirty'});
+}
+
+// Called from Swift on ⌘S.
+function requestSave(){
+  const markdown = currentMarkdown();
+  // Saved content is the new clean baseline for BOTH views.
+  baseline.markdown = markdown;
+  baseline.preview = editor ? editor.getMarkdown() : markdown;
+  post({type:'saveContent', markdown: markdown});
+}
+
+function clearDoc(){
+  suppressChange = true;
+  if (editor) editor.setMarkdown('', false);
+  if (source) source.value = '';
+  baseline.markdown = '';
+  baseline.preview = '';
+  sessionBaseline.markdown = '';
+  sessionBaseline.preview = '';
+  suppressChange = false;
+  document.getElementById('app').style.display = 'none';
+  document.getElementById('placeholder').style.display = 'flex';
+}
+
+// REQ-1109 / REQ-1502 — mode toggle.
+//
+// MD mode shows OUR textarea, not Toast UI's markdown mode: that mode ships its own
+// preview pane and tab bar, which is what made MD look identical to Preview. Owning the
+// source view makes the toggle deterministic and outlives the engine (REQ-711).
+function setMode(mode){
+  const next = (mode === 'markdown') ? 'markdown' : 'preview';
+  if (next === currentMode) return;
+
+  // Switching copies text between views. If the document was clean, it stays clean —
+  // so the target view's baseline becomes the text we just handed it.
+  const wasClean = isClean();
+
+  if (next === 'markdown') {
+    const text = editor ? editor.getMarkdown() : '';
+    suppressChange = true;
+    ensureSource().value = text;
+    suppressChange = false;
+    if (wasClean) { baseline.markdown = text; }
+    if (!sessionBaseline.markdown) sessionBaseline.markdown = text;
+    document.body.classList.add('mode-markdown');
+    source.focus();
+  } else {
+    ensureEditor();
+    const text = source ? source.value : '';
+    suppressChange = true;
+    editor.setMarkdown(text, false);
+    suppressChange = false;
+    if (wasClean) { baseline.preview = editor.getMarkdown(); }
+    if (!sessionBaseline.preview) sessionBaseline.preview = editor.getMarkdown();
+    document.body.classList.remove('mode-markdown');
+  }
+  currentMode = next;
+  reportChangeIfReal();
+}
+
+/// The text the user is actually looking at, whichever mode is showing.
+function currentMarkdown(){
+  if (currentMode === 'markdown') return source ? source.value : '';
+  return editor ? editor.getMarkdown() : '';
+}
+
+// REQ-1605 / REQ-1612 — what would be sent to an agent.
+// Selection wins; otherwise the changes since load or last save.
+// REQ-1623 — the CHEAP half. `updateBubble` runs on every selectionchange, so it must
+// never serialise the document or diff it. Reading the selection is all it needs.
+function selectionOnly(){
+  if (currentMode === 'markdown') return source ? source.selectedText().trim() : '';
+  if (!editor) return '';
+  try { return (editor.getSelectedText() || '').trim(); } catch (e) { return ''; }
+}
+
+function agentContext(){
+  // REQ-1620 — always report BOTH. The sheet decides what travels.
+  // EXPENSIVE: serialises the document and diffs it. Call only on send.
+  let selection = '';
+  if (currentMode === 'markdown') {
+    selection = source ? source.selectedText() : '';
+  } else if (editor) {
+    try { selection = editor.getSelectedText() || ''; } catch (e) { selection = ''; }
+  }
+  selection = selection.trim();
+
+  // REQ-1613 / REQ-1615 — where the selection is, in Markdown line numbers.
+  let selectionLocation = '';
+  if (selection) {
+    let lines = (currentMode === 'markdown' && source) ? source.selectionLines() : null;
+    let approximate = false;
+    if (!lines) {
+      const found = MDWSource.locateInMarkdown(selection, currentMarkdown());
+      if (found) { lines = found; approximate = !!found.ambiguous; }
+    }
+    if (lines) {
+      selectionLocation = (lines.from === lines.to ? `line ${lines.from}` : `lines ${lines.from}–${lines.to}`)
+        + (approximate ? ` (approximate — the text appears ${lines.candidates} times)` : '');
+    }
+  }
+
+  // REQ-1618 — against what was LOADED, so a save-before-send cannot erase it.
+  const base = sessionBaseline[currentMode === 'markdown' ? 'markdown' : 'preview'];
+  const now = currentMarkdown();
+
+  // REQ-1623 — one diff pass, three views of it. Skip entirely when unchanged.
+  let changes = '', changedLines = '', changesLocation = '';
+  if (base !== now) {
+    changes = MDWSource.changeBlock(base, now);
+    changedLines = MDWSource.changedLineList(base, now);
+    changesLocation = MDWSource.changeSummary(base, now);
+  }
+
+  return { selection, selectionLocation, changes, changedLines, changesLocation };
+}
+
+function postAgentContext(){
+  post(Object.assign({ type:'agentContext' }, agentContext()));
+}
+
+// REQ-1509 — reading column (68ch) or fill the window.
+function setFitWidth(on){
+  // Filling still keeps gutters — text against the window edge is unreadable.
+  document.documentElement.style.setProperty('--measure', on ? '100%' : '68ch');
+  document.documentElement.style.setProperty('--gutter', on ? '48px' : '32px');
+}
+
+// REQ-1506 — zoom. One control scales both the rendered document and the source view.
+function setZoom(factor){
+  zoom = Math.min(2.5, Math.max(0.6, factor));
+  document.documentElement.style.setProperty('--zoom', zoom);
+  if (source) source.setFontSize(SOURCE_BASE * zoom);
+}
+
+// REQ-1413 — theme. 'system' resolves against the host's current appearance.
+function setTheme(theme, systemIsDark){
+  const dark = (theme === 'system') ? systemIsDark : (theme === 'dark');
+  document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+  applyEditorTheme(dark);
+  if (source) source.refreshTheme(SOURCE_BASE * zoom);   // DM10 — re-read the tokens
+}
+
+/// Toast UI keys its dark stylesheet off a class on the wrapper. Applied to both the
+/// container and the default UI, and re-applied whenever the editor is (re)created.
+function applyEditorTheme(dark){
+  ['#app', '.toastui-editor-defaultUI', '.toastui-editor-main']
+    .forEach(sel => document.querySelector(sel)?.classList.toggle('toastui-editor-dark', dark));
+}
+
+post({type:'ready'});
+</script>
+</body>
+</html>

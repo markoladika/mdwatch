@@ -1,0 +1,150 @@
+import Foundation
+import WebKit
+import MDCore
+
+// REQ-701, REQ-703 — the WKWebView transport, and nothing else.
+//
+// Split out of EditorViewController (main.swift:96), which previously mixed transport
+// with the document rules that now live in MDCore.DocumentModel.
+//
+// This is the macOS half of the host<->web contract. When REQ-705 removes the
+// `window.webkit` hard-coding from the web layer, only this file changes on the Swift side.
+
+/// Messages the web layer sends us. Mirrors `post({type: ...})` in index.html.
+public enum EditorMessage {
+    case ready
+    case dirty
+    /// The buffer matches what was loaded — an edit was undone.
+    case clean
+    case content(String)
+    /// REQ-1605/1612 — what would be sent to an agent: a selection, or the diff.
+    case agentContext(selection: String, selectionLocation: String,
+                      changes: String, changedLines: String, changesLocation: String)
+    /// REQ-1614 — the selection bubble was clicked.
+    case sendToAgentRequested
+}
+
+public final class EditorBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
+
+    /// Contract version. Bump when the message shape changes (REQ-703).
+    public static let contractVersion = 1
+
+    private static let handlerName = "bridge"
+
+    public let webView: WKWebView
+    public var onMessage: ((EditorMessage) -> Void)?
+
+    private var isReady = false
+    private var pending: [String] = []
+
+    public init(resourceURL: URL) {
+        let config = WKWebViewConfiguration()
+        let controller = WKUserContentController()
+        config.userContentController = controller
+        webView = WKWebView(frame: .zero, configuration: config)
+
+        super.init()
+
+        controller.add(self, name: Self.handlerName)
+        webView.navigationDelegate = self
+        // REQ-305 — read access confined to the bundled Resources directory.
+        webView.loadFileURL(resourceURL.appendingPathComponent("index.html"),
+                            allowingReadAccessTo: resourceURL)
+    }
+
+    // MARK: - Web -> Swift
+
+    public func userContentController(_ controller: WKUserContentController,
+                                      didReceive message: WKScriptMessage) {
+        guard let body = message.body as? [String: Any],
+              let type = body["type"] as? String else { return }
+
+        switch type {
+        case "ready":
+            isReady = true
+            pending.forEach(evaluate)
+            pending.removeAll()
+            onMessage?(.ready)
+        case "dirty":
+            onMessage?(.dirty)
+        case "clean":
+            onMessage?(.clean)
+        case "saveContent":
+            onMessage?(.content(body["markdown"] as? String ?? ""))
+        case "agentContext":
+            onMessage?(.agentContext(
+                selection:         body["selection"] as? String ?? "",
+                selectionLocation: body["selectionLocation"] as? String ?? "",
+                changes:           body["changes"] as? String ?? "",
+                changedLines:      body["changedLines"] as? String ?? "",
+                changesLocation:   body["changesLocation"] as? String ?? ""))
+        case "sendToAgent":
+            onMessage?(.sendToAgentRequested)
+        case "debug":
+            FileHandle.standardError.write(
+                ("[web] " + (body["msg"] as? String ?? "") + "\n").data(using: .utf8)!)
+        default:
+            break
+        }
+    }
+
+    // MARK: - Swift -> Web
+
+    public func load(_ markdown: String) {
+        send("loadDoc(\(Self.jsString(markdown)))")
+    }
+
+    public func clear() {
+        send("clearDoc()")
+    }
+
+    /// Asks the editor for its text. The answer arrives as `.content`.
+    public func requestContent() {
+        send("requestSave()")
+    }
+
+    /// REQ-1109 — switch between rendered preview and Markdown source.
+    /// Dirty state and content are preserved across the switch.
+    public func setMode(_ mode: EditorMode) {
+        send("setMode(\(Self.jsString(mode.rawValue)))")
+    }
+
+    /// REQ-1605/1612 — request the selection or change block. Answer arrives as
+    /// `.agentContext`.
+    public func requestAgentContext() {
+        send("postAgentContext()")
+    }
+
+    /// REQ-1506 — scale the document and the source view together.
+    public func setZoom(_ factor: Double) {
+        send("setZoom(\(factor))")
+    }
+
+    /// REQ-1509 — reading column vs full width.
+    public func setFitWidth(_ on: Bool) {
+        send("setFitWidth(\(on))")
+    }
+
+    /// REQ-1413 — apply a theme.
+    public func setTheme(_ theme: Theme, systemIsDark: Bool) {
+        send("setTheme(\(Self.jsString(theme.rawValue)), \(systemIsDark))")
+    }
+
+    // MARK: - Internals
+
+    private func send(_ js: String) {
+        if isReady { evaluate(js) } else { pending.append(js) }
+    }
+
+    private func evaluate(_ js: String) {
+        webView.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    /// JSON-encodes a Swift string into a JS string literal, so quotes, newlines and
+    /// unicode survive the hop intact.
+    private static func jsString(_ value: String) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: [value]),
+              let array = String(data: data, encoding: .utf8) else { return "\"\"" }
+        return "\(array)[0]"
+    }
+}

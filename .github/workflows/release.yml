@@ -1,0 +1,53 @@
+# Cut a release: `git tag v0.1.0 && git push --tags`
+# Builds the app, packages a .dmg, and attaches it to a GitHub Release.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-14          # Apple Silicon
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Bundle the source editor
+        working-directory: web
+        run: npm ci && npm run build
+
+      - name: Build
+        run: ./build.sh
+
+      - name: Test
+        run: swift test
+
+      - name: Package
+        id: dmg
+        run: |
+          path=$(./scripts/make-dmg.sh | head -1)
+          echo "path=$path" >> "$GITHUB_OUTPUT"
+          echo "sha=$(shasum -a 256 "$path" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+
+      - name: Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ steps.dmg.outputs.path }}
+          body: |
+            macOS 13 or later, Apple Silicon.
+
+            MDWatch is unsigned, so macOS quarantines the download and blocks the first
+            launch. After dragging it to Applications, run this once:
+
+            ```sh
+            xattr -dr com.apple.quarantine /Applications/MDWatch.app
+            ```
+
+            `sha256 ${{ steps.dmg.outputs.sha }}`

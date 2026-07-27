@@ -1,0 +1,63 @@
+import AppKit
+import MDCore
+import MDBridge
+
+// REQ-701 — the editor pane, reduced to a view.
+//
+// Everything that decides *what should happen* — dirty state, saving, external
+// change — now lives in MDCore.DocumentModel. This class only hosts the web view
+// and relays messages. It is transitional: REQ-1201 moves the UI to the web layer.
+
+public final class EditorViewController: NSViewController {
+
+    private let bridge: EditorBridge
+    private let document: DocumentModel
+
+    /// REQ-1605/1612 — the web layer's answer to `requestAgentContext()`.
+    public var onAgentContext: ((AgentPayload) -> Void)?
+    /// REQ-1614 — the user clicked the selection bubble.
+    public var onSendRequested: (() -> Void)?
+
+    public init(bridge: EditorBridge, document: DocumentModel) {
+        self.bridge = bridge
+        self.document = document
+        super.init(nibName: nil, bundle: nil)
+
+        bridge.onMessage = { [weak self] message in
+            guard let self else { return }
+            switch message {
+            case .ready:            break
+            case .dirty:            self.document.markDirty()
+            case .clean:            self.document.markClean()
+            case .content(let md):  self.document.submitContent(md)
+            case .agentContext(let selection, let selectionLocation,
+                               let changes, let changedLines, let changesLocation):
+                // Paths are filled in by the composition root, which owns them.
+                var payload = AgentPayload(workingDirectory: URL(fileURLWithPath: "/"),
+                                           file: URL(fileURLWithPath: "/"),
+                                           savedAt: Date())
+                payload.selection = selection
+                payload.selectionLocation = selectionLocation
+                payload.changes = changes
+                payload.changedLines = changedLines
+                payload.changesLocation = changesLocation
+                self.onAgentContext?(payload)
+            case .sendToAgentRequested:
+                self.onSendRequested?()
+            }
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not supported") }
+
+    public override func loadView() {
+        view = bridge.webView
+    }
+
+    // MARK: - Driven by the composition root
+
+    public func load(_ markdown: String) { bridge.load(markdown) }
+    public func clear()                  { bridge.clear() }
+    public func requestAgentContext()    { bridge.requestAgentContext() }
+}
