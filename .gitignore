@@ -6,7 +6,8 @@ build/
 
 # Node (used only to bundle the source editor into Resources/)
 node_modules/
-package-lock.json
+# web/package-lock.json IS committed: the release workflow runs `npm ci`,
+# which needs it, and a locked toolchain makes the build reproducible.
 
 # macOS
 .DS_Store
