@@ -1,0 +1,66 @@
+#!/bin/bash
+# Install MDWatch to /Applications and register it with macOS.
+#
+#   ./scripts/install.sh              # install and register
+#   ./scripts/install.sh --default    # also make it the default for Markdown files
+#
+# Run ./build.sh first. The --default flag triggers a macOS confirmation dialog
+# per file type; that prompt is the system asking you, and it cannot be skipped.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+SRC="build/MDWatch.app"
+DEST="/Applications/MDWatch.app"
+BUNDLE_ID="app.mdwatch.MDWatch"
+LSREG=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+
+[ -d "$SRC" ] || { echo "No $SRC. Run ./build.sh first."; exit 1; }
+
+pkill -f "MDWatch.app/Contents/MacOS" 2>/dev/null || true
+sleep 1
+
+# Every copy sharing this bundle id competes to be the handler, and LaunchServices
+# does not prefer /Applications. A stale build directory silently wins, and then the
+# association breaks on the next rebuild. Unregister them before installing.
+echo "==> Clearing other registrations…"
+# `grep` exits 1 when it matches nothing, which under `set -e -o pipefail` aborts the
+# script exactly when there is nothing to clean up. Collect first, then loop.
+stale_list=$("$LSREG" -dump 2>/dev/null | grep -oE "/[^ ]*MDWatch\.app" | sort -u || true)
+while read -r stale; do
+  [ -n "$stale" ] || continue
+  [ "$stale" = "$DEST" ] && continue
+  "$LSREG" -u "$stale" 2>/dev/null && echo "    unregistered $stale"
+done <<< "$stale_list"
+
+echo "==> Installing to ${DEST}…"
+rm -rf "$DEST"
+cp -R "$SRC" "$DEST"
+codesign --force --deep --sign - "$DEST" 2>/dev/null || echo "    (codesign skipped)"
+# Ad-hoc signed builds are quarantined; without this the first launch is blocked.
+xattr -dr com.apple.quarantine "$DEST" 2>/dev/null || true
+"$LSREG" -f "$DEST"
+
+if [ "${1:-}" = "--default" ]; then
+  echo "==> Setting MDWatch as the default for Markdown…"
+  echo "    macOS will ask you to confirm. Answer yes to each prompt."
+  TMP=$(mktemp -d)
+  cat > "$TMP/h.swift" <<'SWIFT'
+import Foundation
+import CoreServices
+import UniformTypeIdentifiers
+let id = "app.mdwatch.MDWatch"
+for ext in ["md", "markdown", "mdown", "mkd"] {
+    guard let t = UTType(filenameExtension: ext) else { continue }
+    _ = LSSetDefaultRoleHandlerForContentType(t.identifier as CFString, .all, id as CFString)
+    usleep(400_000)
+    let now = (LSCopyDefaultRoleHandlerForContentType(t.identifier as CFString, .all)?
+                 .takeRetainedValue() as String?) ?? "none"
+    print("    .\(ext) -> \(now)")
+}
+SWIFT
+  swiftc -O "$TMP/h.swift" -o "$TMP/h" && "$TMP/h"
+  rm -rf "$TMP"
+fi
+
+echo "==> Done. $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$DEST/Contents/Info.plist") installed."
+echo "    Rebuilding does NOT update $DEST — run this again after ./build.sh."

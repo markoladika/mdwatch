@@ -40,5 +40,6 @@ let package = Package(
 
         // REQ-801 — unit tests for the portable core, against fakes.
         .testTarget(name: "MDCoreTests", dependencies: ["MDCore"]),
+        .testTarget(name: "MDPlatformTests", dependencies: ["MDPlatform", "MDCore"]),
     ]
 )

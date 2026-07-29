@@ -8,7 +8,13 @@ import MDUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
 
-    private let prefs = PreferencesAdapter()
+    // REQ-1722 — the identifier changed at v0.1.0; carry the old domain's settings
+    // once, before anything reads them, or every container appears to have vanished.
+    private let prefs: PreferencesAdapter = {
+        let p = PreferencesAdapter()
+        p.migrateIfNeeded(from: "local.marko.mdwatch")
+        return p
+    }()
     private let dialogs = DialogAdapter()
     private let document = DocumentModel(fileSystem: FileSystemAdapter(),
                                          watcher: FileWatcherAdapter())
@@ -28,6 +34,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var split: NSSplitViewController!
     private var sidebarItem: NSSplitViewItem!
     private var previousSelection: URL?
+
+    // MARK: - REQ-405 — files handed over by Finder
+
+    /// Double-clicked in Finder, dropped on the Dock icon, or `open -a MDWatch file.md`.
+    ///
+    /// The file is added to a container first, because MDWatch only opens what it tracks
+    /// (REQ-104) — opening it transiently would show a document that vanishes on relaunch.
+    /// It lands in the first container, or a new "Opened" one if the library is empty.
+    /// Set when Finder hands over a file before the UI exists, drained once it does.
+    private var pendingOpen: [URL] = []
+
+    func application(_ sender: NSApplication, open urls: [URL]) {
+        let supported = FileTypes.filter(urls)          // REQ-109, declared once
+        guard !supported.isEmpty else { return }
+
+        // Launching *by* opening a file calls this BEFORE applicationDidFinishLaunching,
+        // so the window and the sidebar's outline do not exist yet. Queue and drain later.
+        guard window != nil else {
+            pendingOpen.append(contentsOf: supported)
+            return
+        }
+        openNow(supported)
+    }
+
+    private func openNow(_ supported: [URL]) {
+        guard let first = supported.first else { return }
+
+        let target: UUID
+        if let existing = store.containers.first?.id {
+            target = existing
+        } else {
+            target = store.createContainer(named: "Opened").id
+        }
+        _ = store.add(supported, to: target)
+
+        sidebar.reload()
+        sidebar.select(first)
+        selectDocument(first)
+        NSApp.activate(ignoringOtherApps: true)
+        window?.makeKeyAndOrderFront(nil)
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         document.onEvent = { [weak self] in self?.handle($0) }
@@ -65,6 +112,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.toolbarStyle = .unifiedCompact                 // REQ-1405
         window.titleVisibility = .hidden                      // REQ-1625 — ours is styled
         window.makeKeyAndOrderFront(nil)
+
+        // REQ-405 — files Finder handed over before the UI existed.
+        if !pendingOpen.isEmpty {
+            let queued = pendingOpen
+            pendingOpen = []
+            openNow(queued)
+        }
 
         NSApp.mainMenu = MainMenu.build(.init(addFiles: #selector(addFiles),
                                               save: #selector(saveDocument),
@@ -177,11 +231,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         previousSelection = url
         if let url {
             status.clearRefreshed(url)      // opening it IS the acknowledgement (REQ-1513)
-            document.open(url)
+            // REQ-1720 — never attempt a read the sidebar already knows will fail.
+            // String(contentsOf:) blocks for the mount timeout when the volume is gone,
+            // and that block is on the main thread.
+            if status.isMissing(url) {
+                document.close()
+                showUnavailable(url)
+            } else {
+                document.open(url)
+            }
         } else {
             document.close()
         }
         startWatchingLibrary()              // containers may have changed
+    }
+
+    /// REQ-1720 — the file is tracked but unreachable. Say so without touching the disk,
+    /// and leave the rest of the app usable: the row can still be removed, and other
+    /// files still open. Previously the read blocked the main thread instead.
+    private func showUnavailable(_ url: URL) {
+        dialogs.presentError(
+            """
+            Cannot read this file:
+            \(url.path)
+
+            The file was moved or deleted, or the drive it lives on is not connected. \
+            Right-click it in the sidebar to remove it from the list — that never \
+            deletes anything from disk.
+            """)
     }
 
     private func confirmDiscard(for intent: DiscardIntent) -> Bool {

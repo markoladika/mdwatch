@@ -33,6 +33,7 @@ cp Resources/index.html \
    Resources/cm-markdown.min.js \
    "$RES/"
 [ -f "Resources/AppIcon.icns" ] && cp Resources/AppIcon.icns "$RES/"   # REQ-403
+[ -f "Resources/MarkdownDoc.icns" ] && cp Resources/MarkdownDoc.icns "$RES/"   # REQ-1723
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -50,6 +51,56 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
+
+  <!-- REQ-404 — double-clicking a Markdown file opens it here.
+       Viewer, not Editor: MDWatch does not own these files, it reads them, and
+       claiming ownership makes macOS offer it as the default for plain .txt too.
+       LSHandlerRank Alternate for the same reason — Markdown files usually
+       already have a handler, and hijacking it silently would be rude. -->
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>Markdown Document</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>CFBundleTypeIconFile</key><string>MarkdownDoc</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>net.daringfireball.markdown</string>
+        <string>public.plain-text</string>
+      </array>
+      <key>CFBundleTypeExtensions</key>
+      <array>
+        <string>md</string><string>markdown</string><string>mdown</string>
+        <string>mkd</string><string>txt</string>
+      </array>
+    </dict>
+  </array>
+
+  <!-- Markdown has no system-declared UTI on macOS, so import the de-facto one
+       rather than mint our own. Declaring it exported would claim authorship of
+       a type we did not define. -->
+  <key>UTImportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key><string>net.daringfireball.markdown</string>
+      <key>UTTypeDescription</key><string>Markdown Document</string>
+      <!-- REQ-1723 — a drawn document icon. UTTypeIconSystemGenerated was tried
+           first and yields the plain system text page, not a badged one; pointing
+           UTTypeIconFile at AppIcon yields the bare app icon, which reads as an app
+           rather than a file. Drawing it is the only way to get a page + mark. -->
+      <key>UTTypeIconFile</key><string>MarkdownDoc</string>
+      <key>UTTypeConformsTo</key>
+      <array><string>public.plain-text</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array>
+          <string>md</string><string>markdown</string><string>mdown</string><string>mkd</string>
+        </array>
+      </dict>
+    </dict>
+  </array>
 </dict>
 </plist>
 PLIST

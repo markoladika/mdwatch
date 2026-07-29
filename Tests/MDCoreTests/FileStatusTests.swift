@@ -64,4 +64,50 @@ final class FileStatusTests: XCTestCase {
 
         XCTAssertEqual(count, 2)
     }
+
+    // MARK: - REQ-1720 — cached existence, never asked for at draw time
+
+    func testMissingDefaultsToFalse() {
+        let s = FileStatus()
+        XCTAssertFalse(s.isMissing(URL(fileURLWithPath: "/tmp/a.md")))
+    }
+
+    func testSetMissingMarksAndUnmarks() {
+        let s = FileStatus()
+        let a = URL(fileURLWithPath: "/Volumes/gone/a.md")
+        s.setMissing([a.path])
+        XCTAssertTrue(s.isMissing(a))
+        s.setMissing([])
+        XCTAssertFalse(s.isMissing(a))
+    }
+
+    /// The sweep runs on every reload; an unchanged result must not repaint the outline.
+    func testSetMissingIsSilentWhenUnchanged() {
+        let s = FileStatus()
+        var fired = 0
+        s.onChange = { fired += 1 }
+        s.setMissing(["/x"])
+        XCTAssertEqual(fired, 1)
+        s.setMissing(["/x"])
+        XCTAssertEqual(fired, 1, "an identical set must not notify")
+    }
+
+    /// Removing a row must drop its missing flag, or a re-added file stays red.
+    func testForgetClearsMissing() {
+        let s = FileStatus()
+        let a = URL(fileURLWithPath: "/Volumes/gone/a.md")
+        s.setMissing([a.path])
+        s.forget(a)
+        XCTAssertFalse(s.isMissing(a))
+    }
+
+    /// Missing and refreshed are independent: a file can be both.
+    func testMissingAndRefreshedCoexist() {
+        let s = FileStatus()
+        let a = URL(fileURLWithPath: "/Volumes/gone/a.md")
+        s.setMissing([a.path])
+        s.markRefreshed(a)
+        XCTAssertTrue(s.isMissing(a))
+        XCTAssertEqual(s.badge(for: a), .refreshed)
+    }
 }

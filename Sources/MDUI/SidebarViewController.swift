@@ -34,6 +34,27 @@ public final class SidebarViewController: NSViewController,
                            columnIndexes: IndexSet(integer: 0))
     }
 
+    /// REQ-1720 — recheck which tracked files are readable, off the main thread.
+    ///
+    /// `fileExists` can block for a mount's timeout when a volume has gone away, so it
+    /// must never run while drawing. One sweep at a time: `sweeping` drops overlapping
+    /// requests rather than queueing a stat storm behind an unreachable disk.
+    private var sweeping = false
+
+    public func refreshExistence() {
+        guard !sweeping else { return }
+        sweeping = true
+        let paths = store.containers.flatMap(\.paths)
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let fm = FileManager.default
+            let gone = Set(paths.filter { !fm.fileExists(atPath: $0) })
+            DispatchQueue.main.async {
+                self?.sweeping = false
+                self?.status.setMissing(gone)   // no-ops when unchanged
+            }
+        }
+    }
+
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not supported") }
 
@@ -159,6 +180,9 @@ public final class SidebarViewController: NSViewController,
     }
 
     public func reload() {
+        // The view may not exist yet: `application(_:open:)` can fire before
+        // `applicationDidFinishLaunching`, and `outline` is implicitly unwrapped.
+        guard outline != nil else { return }
         let expanded = Set(store.containers.map { node(for: $0) }
                             .filter { outline.isItemExpanded($0) }
                             .map(\.id))
@@ -172,10 +196,12 @@ public final class SidebarViewController: NSViewController,
         for c in store.containers where expanded.contains(c.id) || expanded.isEmpty {
             outline.expandItem(node(for: c))
         }
+        refreshExistence()   // REQ-1720 — off the main thread; rows repaint when it lands
         onLibraryChanged?()
     }
 
     public func select(_ url: URL) {
+        guard outline != nil else { return }
         for c in store.containers where c.paths.contains(url.path) {
             outline.expandItem(node(for: c))
             if let node = nodes(for: c).first(where: { $0.url == url }) {
@@ -254,7 +280,9 @@ public final class SidebarViewController: NSViewController,
             location.stringValue = ""
 
         } else if let node = item as? FileNode {
-            let missing = !FileManager.default.fileExists(atPath: node.url.path)
+            // REQ-1720 — read the cache, never the disk. This runs for every visible row
+            // on every repaint; a stat here blocks the whole window when a volume is gone.
+            let missing = status.isMissing(node.url)
             var marker = ""
             var tip = node.url.path
 
@@ -271,7 +299,16 @@ public final class SidebarViewController: NSViewController,
             }
 
             name.stringValue = (missing ? "⚠︎ " : "") + node.url.lastPathComponent + marker
-            name.textColor = missing ? .systemRed : .labelColor
+
+            // REQ-1721 — an agent-changed file takes the brand colour, the same indigo
+            // the wordmark uses, so a glance down the list finds it. Colour is never the
+            // only signal (REQ-1304): the ↻ glyph and the tooltip carry it too.
+            switch (missing, status.badge(for: node.url)) {
+            case (true, _):          name.textColor = .systemRed
+            case (false, .refreshed): name.textColor = MainToolbar.brand
+            case (false, .unsaved):   name.textColor = .labelColor
+            case (false, nil):        name.textColor = .labelColor
+            }
             name.toolTip = tip
 
             // REQ-1617 — which folder this file is in.

@@ -169,6 +169,22 @@ app nothing. If you would rather not run a command against a binary you did not 
 **3. Open it.** MDWatch launches to an empty container list. Right-click in the sidebar to
 make your first container, then drag files in from anywhere on disk, or use **+ Add File**.
 
+### Opening Markdown files from Finder
+
+MDWatch registers as a handler for `.md`, `.markdown`, `.mdown` and `.mkd`. It does not seize
+them on install — it registers as an *alternate* handler, so it appears under **Open With**
+and whatever you use today keeps working.
+
+To make it the default, right-click any Markdown file → **Get Info** → *Open with* →
+**MDWatch** → **Change All…**. macOS will ask you to confirm.
+
+Files opened this way are added to a container first, because MDWatch only shows what it
+tracks — a file that opened and then vanished on relaunch would be worse than one that never
+opened. They land in your first container, or a new **Opened** one if you have none.
+
+Markdown files also get a document icon carrying the MDWatch mark, so they are recognisable
+in Finder without reading extensions.
+
 ### First five minutes
 
 | | |
@@ -180,6 +196,7 @@ make your first container, then drag files in from anywhere on disk, or use **+ 
 | Save | `⌘S`. Nothing else writes to disk |
 | Send to an agent | Select text, click **Send to Agent**, or `⇧⌘A` |
 | Settings | `⌘,` for theme, autosave and text width |
+| Spot an agent's edit | The name turns brand-coloured with a `↻` in the sidebar |
 
 ---
 
@@ -196,7 +213,17 @@ cd web && npm install && npm run build && cd ..
 
 # 3. Run it
 open build/MDWatch.app
+
+# 4. Or install it to /Applications and register it with macOS
+./scripts/install.sh              # install
+./scripts/install.sh --default    # install, and claim Markdown files
 ```
+
+`install.sh` matters more than it looks. Every copy of the bundle competes to be the
+Markdown handler, and macOS does not prefer `/Applications` — a leftover `build/` directory
+silently wins, and the association then breaks on your next build. The script clears other
+registrations before installing. **Rebuilding does not update `/Applications`; run it again
+after `./build.sh`.**
 
 `build.sh` runs two gates before it compiles:
 

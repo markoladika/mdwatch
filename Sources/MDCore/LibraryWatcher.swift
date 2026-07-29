@@ -24,9 +24,28 @@ public final class FileStatus {
     private var refreshed: Set<String> = []
     private(set) public var dirtyPath: String?
 
+    /// REQ-1720 — paths known to be unreadable, refreshed off the main thread.
+    ///
+    /// Existence is cached rather than asked for at draw time. `fileExists` on a stale
+    /// network mount blocks for the mount's timeout, and the sidebar stats every visible
+    /// row on every badge repaint — so one unreachable file froze the whole window,
+    /// including the click that would have removed it.
+    private var missing: Set<String> = []
+
     public var onChange: (() -> Void)?
 
     public init() {}
+
+    /// Cheap enough to call from a draw callback: a set lookup, never I/O.
+    public func isMissing(_ url: URL) -> Bool { missing.contains(url.path) }
+
+    /// Replaces the whole set. Call from the main thread with the result of a
+    /// background sweep. No-ops when nothing changed, so it will not thrash the outline.
+    public func setMissing(_ paths: Set<String>) {
+        guard paths != missing else { return }
+        missing = paths
+        onChange?()
+    }
 
     public func badge(for url: URL) -> FileBadge? {
         if url.path == dirtyPath { return .unsaved }
@@ -56,6 +75,8 @@ public final class FileStatus {
     }
 
     public func forget(_ url: URL) {
-        if refreshed.remove(url.path) != nil { onChange?() }
+        var changed = refreshed.remove(url.path) != nil
+        if missing.remove(url.path) != nil { changed = true }
+        if changed { onChange?() }
     }
 }
