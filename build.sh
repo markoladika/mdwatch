@@ -60,7 +60,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSPrincipalClass</key><string>NSApplication</string>
 
   <!-- mdwatch://open?path=…&line=…  ·  mdwatch://new?dir=…
-       What a clicked link, the `mdw` command and the Finder button all send. -->
+       What a clicked link, the mdw command and the Finder button all send. -->
   <key>CFBundleURLTypes</key>
   <array>
     <dict>

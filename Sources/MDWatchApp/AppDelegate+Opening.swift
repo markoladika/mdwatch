@@ -108,7 +108,7 @@ extension AppDelegate {
             if asked != nil, !fs.exists(folder) { throw FileSystemError.unreadable("That folder does not exist:\n\(folder.path)") }
             try fs.createDirectory(at: folder)
             let url = NewFile.untitled(in: folder, exists: fs.exists)
-            try fs.write("", encoding: FileContents.utf8, to: url)
+            _ = try fs.write("", encoding: FileContents.utf8, to: url)
             return url
         }) { [weak self] result in
             guard let self else { return }

@@ -43,7 +43,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     lazy var sidebar = SidebarViewController(store: store, dialogs: dialogs, status: status,
                                              fileSystem: fs, settings: settings)
     lazy var toolbar = MainToolbar(actions: self, initialMode: settings.editorMode)
-    lazy var settingsWindow = SettingsWindowController(settings: settings)
+    lazy var settingsWindow = SettingsWindowController(settings: settings, locations: locations) { [fs] location, report in
+        // Is the folder there, and by which way?
+        let root = URL(fileURLWithPath: location.localRoot, isDirectory: true)
+        fs.run(deadline: 8, { (fs.exists(root), fs.transportKey(for: root)) }) { result in
+            guard case .success(let (found, way)) = result else { report("\(location.name): no answer within 8 seconds."); return }
+            let how = way.hasPrefix("ssh:") ? "over ssh (\(way.dropFirst(4)))" : "through the mounted drive"
+            report(found ? "\(location.name): reachable \(how)." : "\(location.name): not reachable \(how).")
+        }
+    }
     lazy var router = OpenRouter(fileSystem: fs, store: store, locations: locations)
     lazy var quickOpen: QuickOpenPanel = {                    // REQ-119
         let p = QuickOpenPanel(store: store) { [weak self] text, found in
@@ -96,6 +104,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         document.onEvent = { [weak self] in self?.handle($0) }
         monitor.onUpdate = { [weak self] changed, missing in self?.libraryChanged(changed, missing: missing) }
         sidebar.onSelect = { [weak self] in self?.selectDocument($0) }
+        sidebar.gatedHome = Paths.home
         sidebar.onOpenUntracked = { [weak self] url in
             EventLog.emit("open.route", ["source": "sidebar", "text": url.path])
             self?.show(Resolution(url: url, via: "sidebar"))
@@ -106,6 +115,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.quickOpen.present(over: self.window, prefill: text)
         }
         router.notFound = { [weak self] text, tried in self?.nothingFound(text, tried) }
+        router.looking = { [weak self] isLooking, text in
+            guard let self, self.strip == .none else { return }
+            let name = (PathInput.parse(text)?.components.last) ?? text
+            self.show(isLooking ? Banner(.progress, "Looking for \(name)…") : nil, as: .none)
+        }
         NSApp.servicesProvider = self
         sidebar.onLibraryChanged = { [weak self] in self?.libraryEdited() }
         editor.onAgentContext = { [weak self] payload in self?.presentCompose(payload) }

@@ -12,8 +12,15 @@ enum Automation {
     static var isEnabled: Bool { ProcessInfo.processInfo.environment["MDWATCH_AUTOMATION"] == "1" }
 
     /// Reads stdin on a background thread; delivers each URL on the main queue.
+    /// Held for the life of an automated run. macOS slows an app whose window is covered
+    /// (App Nap), which shows up as "the main thread answered late" although nothing in
+    /// the app held it — measured as stalls that came and went with what was in front.
+    private static var awake: NSObjectProtocol?
+
     static func listen(_ handle: @escaping (URL) -> Void) {
         guard isEnabled else { return }
+        awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .latencyCritical],
+                                                      reason: "automated run: timing is being measured")
         Thread.detachNewThread {
             while let line = readLine(strippingNewline: true) {
                 let text = line.trimmingCharacters(in: .whitespaces)

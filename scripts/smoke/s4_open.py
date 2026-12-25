@@ -139,3 +139,20 @@ def T4_10():
             return f"found locally in {took:.1f}s with a dead machine configured"
     finally:
         ws.close()
+
+
+def T4_4():
+    """Looking on a machine that does not answer says so, keeps the app usable, and ends with a clear message"""
+    ws = Workspace()
+    try:
+        dead = {"name": "dead", "localRoot": ws.dir + "/far", "remoteRoot": "/srv", "sshHost": "192.0.2.1"}
+        with App(locations=[dead]) as app:
+            app.wait("launch.ready", timeout=5)
+            app.send("automation/open", path="dead:/srv/plans/NOT-REACHABLE.md")
+            app.until("'looking' shown", lambda s: s["banner"].startswith("progress: Looking for NOT-REACHABLE.md"), 3)
+            worst = max(app.ping(0.5) for _ in range(5))
+            app.wait("open.notfound", timeout=10)
+            app.until("the result is shown", lambda s: s["banner"].startswith("error: No file found"), 3)
+            return f"slowest answer while looking {worst*1000:.0f} ms"
+    finally:
+        ws.close()

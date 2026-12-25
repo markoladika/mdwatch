@@ -20,6 +20,8 @@ final class OpenRouter {
     var choose: ((String, ResolveOutcome) -> Void)?
     /// Nothing fits.
     var notFound: ((String, [String]) -> Void)?
+    /// Finding it is taking long enough to wonder about (true), or has ended (false).
+    var looking: ((Bool, String) -> Void)?
 
     init(fileSystem: FileSystemAdapter, store: ContainerStore, locations: LocationStore) {
         self.fs = fileSystem
@@ -30,8 +32,14 @@ final class OpenRouter {
     /// Opens whatever `text` means. `source` says which door it came through, for the log.
     func open(text: String, from source: String) {
         EventLog.emit("open.route", ["source": source, "text": String(text.prefix(300))])
+        var finished = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            if !finished { self?.looking?(true, text) }
+        }
         resolve(text) { [weak self] outcome in
             guard let self else { return }
+            finished = true
+            self.looking?(false, text)
             guard let outcome, !outcome.matches.isEmpty else {
                 EventLog.emit("open.notfound", ["text": String(text.prefix(300)), "tried": outcome?.tried ?? []])
                 self.notFound?(text, outcome?.tried ?? [])

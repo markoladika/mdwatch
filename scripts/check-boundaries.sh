@@ -51,7 +51,15 @@ if scan Sources 'URL\(fileURLWithPath: [^)]*\)' | grep -v 'isDirectory'; then
   fail=1
 fi
 
+# --- a file only shrinks; a new file stays small (the Size rule) ---
+big=$(find Sources -name '*.swift' -exec wc -l {} + | awk '$2 != "total" && $1 > 500 { print "    " $1 " lines  " $2 }')
+if [ -n "$big" ]; then
+  echo "✗ Source files over 500 lines — split by job:"
+  echo "$big"
+  fail=1
+fi
+
 if [ "$fail" -eq 0 ]; then
-  echo "✓ Module boundaries clean (REQ-702, REQ-704, REQ-707)."
+  echo "✓ Module boundaries clean, no disk access above the platform layer, no file over 500 lines."
 fi
 exit "$fail"

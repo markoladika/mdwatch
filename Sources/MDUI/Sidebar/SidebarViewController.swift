@@ -20,6 +20,8 @@ public final class SidebarViewController: NSViewController,
     var outline: NSOutlineView!
 
     public var onSelect: ((URL?) -> Void)?
+    /// The user's home folder, for telling which folders macOS guards. Set by the host.
+    public var gatedHome: URL?
     /// A greyed or preview row was clicked: open a file that is not tracked.
     public var onOpenUntracked: ((URL) -> Void)?
     /// The file being previewed, shown as its own row when no container lists it.
@@ -112,6 +114,7 @@ public final class SidebarViewController: NSViewController,
                             .filter { outline.isItemExpanded($0) }
                             .map(\.id))
         tree.prune(keeping: Set(store.containers.map(\.id)))
+        tree.libraryChanged()
 
         redraw(expanding: expanded)
         refreshNeighbours()
@@ -134,7 +137,11 @@ public final class SidebarViewController: NSViewController,
     /// redraws when what they hold has changed.
     public func refreshNeighbours() {
         guard outline != nil else { return }
+        // REQ-1780 — never list a TCC-gated folder in the background: Documents, Downloads
+        // and Desktop raise a permission prompt when read without the user asking.
+        let home = settings.notesFolder.deletingLastPathComponent().deletingLastPathComponent()
         let folders = Array(Set(store.containers.flatMap(Neighbours.folders(of:))))
+            .filter { !ProtectedFolders.isGated(URL.file($0 + "/x"), home: gatedHome ?? home) }
         fileSystem.run({ [fileSystem] () -> [String: [URL]] in
             var listing: [String: [URL]] = [:]
             for folder in folders {

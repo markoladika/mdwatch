@@ -37,7 +37,7 @@ def T1_3():
         stuck = ws.dir + "/far/doc.md"
         with App(containers=[{"name": "Mixed", "paths": [good, stuck]}], locations=[nowhere]) as app:
             app.wait("launch.ready", timeout=5)
-            app.send("automation/open", path=stuck)
+            app.send("automation/select", path=stuck)        # a click on its row in the sidebar
             app.wait("open.start", lambda e: e["path"] == stuck, 2)
             took = app.ping(timeout=0.5)
             state = app.until("'opening' shown", lambda s: s["banner"].startswith("progress: Opening"), timeout=3)
@@ -57,8 +57,8 @@ def T1_4():
         app.state()                       # resets the stall measurement after launch
         app.drain(60)
         state = app.state()
-        check(state["longestStallMs"] <= 100, f"longest stall {state['longestStallMs']} ms")
-        stalls = [e["ms"] for e in app.events if e["e"] == "main.stall"]
+        stalls = [(e["t"], e["ms"]) for e in app.events if e["e"] == "main.stall"]
+        check(state["longestStallMs"] <= 100, f"longest stall {state['longestStallMs']} ms; stalls (at ms, for ms): {stalls}")
         return f"longest stall {state['longestStallMs']} ms; passes: " + ", ".join(
             f"{e['group']} {e['files']} files {e['ms']} ms" for e in app.events if e["e"] == "monitor.pass")
 

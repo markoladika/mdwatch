@@ -69,7 +69,16 @@ final class SidebarTree {
     private var previews: [String: PreviewNode] = [:]
 
     /// What each folder holds, as last listed. Filled off the main thread by the sidebar.
-    var listing: [String: [URL]] = [:]
+    var listing: [String: [URL]] = [:] { didSet { shown.removeAll() } }
+
+    /// The greyed rows per container, worked out once and kept until the listing or the
+    /// library changes. The outline asks for a container's children once per ROW, so
+    /// working this out each time made a large container sort its folder hundreds of
+    /// times on the main thread (measured: repeated stalls with the real library).
+    private var shown: [UUID: [NeighbourNode]] = [:]
+
+    /// The library changed: what is greyed has to be worked out again.
+    func libraryChanged() { shown.removeAll() }
 
     func neighbour(_ url: URL, in containerID: UUID) -> NeighbourNode {
         let probe = NeighbourNode(url: url, containerID: containerID)
@@ -79,7 +88,10 @@ final class SidebarTree {
     }
 
     func neighbourNodes(for container: Container) -> [NeighbourNode] {
-        Neighbours.of(container, listing: listing).map { neighbour($0, in: container.id) }
+        if let cached = shown[container.id] { return cached }
+        let nodes = Neighbours.of(container, listing: listing).map { neighbour($0, in: container.id) }
+        shown[container.id] = nodes
+        return nodes
     }
 
     func preview(_ url: URL) -> PreviewNode {
