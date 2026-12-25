@@ -17,6 +17,7 @@ extension AppDelegate {
     func application(_ sender: NSApplication, open urls: [URL]) {
         // Launching BY opening something calls this before the window exists.
         guard window != nil else { pendingOpen.append(contentsOf: urls); return }
+        openRequested = true
         for url in urls {
             if url.scheme == "mdwatch" { handleLink(url) }
             else if FileTypes.isSupported(url) { router.open(text: url.path, from: "finder") }   // REQ-109

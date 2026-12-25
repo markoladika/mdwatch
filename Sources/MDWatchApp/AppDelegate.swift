@@ -78,6 +78,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var strip: Strip = .none
     /// Files and links handed over by Finder before the window existed.
     var pendingOpen: [URL] = []
+    /// Something has asked for a file to be opened since launch.
+    var openRequested = false
     /// A file open without being in any container.
     var previewURL: URL?
     /// The line to show once the document being opened has loaded.
@@ -203,8 +205,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             application(NSApp, open: queued)
         } else if let last = store.lastSelected,
                   store.containers.contains(where: { $0.paths.contains(last.path) }) {
-            // One turn later, so the outline has its rows.
-            DispatchQueue.main.async { [weak self] in self?.sidebar.select(last) }
+            // A moment later: the outline has its rows by then, and a link that started
+            // the app has arrived — it comes after launch, and it wins over "last time".
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+                guard let self, !self.openRequested, self.document.currentURL == nil else { return }
+                self.sidebar.select(last)
+            }
         }
     }
 

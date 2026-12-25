@@ -108,3 +108,24 @@ def T5_4():
             return "5 refused, nothing opened"
     finally:
         ws.close()
+
+
+def T5_2b():
+    """Started by a link, the app opens the link's file - not last time's file first"""
+    ws = Workspace()
+    try:
+        last = ws.file("last/Last Time.md")
+        wanted = ws.file("now/Wanted.md")
+        with App(containers=[{"name": "L", "paths": [last]}], settings={"lastSelected": last}) as seed:
+            seed.wait("launch.ready", timeout=5)
+            suite = seed.suite
+            seed.keep = True
+        with App(suite=suite, cold="mdwatch://open?path=" + urllib.parse.quote(wanted, safe="")) as app:
+            app.wait("launch.ready", timeout=15)
+            app.wait("open.done", lambda e: e["path"] == wanted, 8)
+            time.sleep(0.6)
+            started = [e["path"] for e in app.events if e["e"] == "open.start"]
+            check(started == [wanted], f"opened: {started}")
+        subprocess.run(["defaults", "delete", suite], capture_output=True)
+    finally:
+        ws.close()

@@ -178,17 +178,83 @@ and whatever you use today keeps working.
 To make it the default, right-click any Markdown file → **Get Info** → *Open with* →
 **MDWatch** → **Change All…**. macOS will ask you to confirm.
 
-Files opened this way are added to a container first, because MDWatch only shows what it
-tracks — a file that opened and then vanished on relaunch would be worse than one that never
-opened. They land in your first container, or a new **Opened** one if you have none.
+A file opened this way goes to the container that already holds it. If none does, MDWatch
+makes a container named after the file's folder and shows the folder's other Markdown files
+greyed beneath it: click one to preview it, press `+` to add it. The pin on a container's
+header decides whether later files from that folder are added without asking. Settings has
+the default for folders MDWatch has not seen.
 
 Markdown files also get a document icon carrying the MDWatch mark, so they are recognisable
 in Finder without reading extensions.
+
+### Opening a file from anywhere
+
+Press `⌘K`, or paste on the home screen, or use **File → Open from Clipboard** (`⇧⌘O`).
+Whatever a path arrives wearing is accepted:
+
+| You paste | MDWatch opens |
+|---|---|
+| `/Users/you/dev/x/PLAN.md` · `~/dev/x/PLAN.md` · `file:///…` | that file |
+| `` `docs/PLAN.md:42` `` · `docs/PLAN.md#L42` | the file, at line 42 |
+| `[the plan](docs/PLAN.md)` | the link's target |
+| `hub/platform/plans/APP.md` | the file whose path ends that way, on this Mac or another machine |
+| `STATUS.md` | the file with that name; a list to pick from if there are several |
+| `/home/you/dev/x/A.md` · `server:/home/you/dev/x/A.md` | the same file as this Mac sees it |
+| `https://gitlab.com/group/repo/-/blob/main/docs/A.md` | `repo/docs/A.md` on disk |
+
+Only Markdown is ever opened this way. A link to anything else finds nothing.
+
+From a terminal, `mdw <any of the above>` does the same (`install.sh` links it into
+`~/.local/bin`). `mdw --new [folder]` makes a new file; `mdw --link <path>` prints the link.
+
+**Other machines.** When a network drive is in use, MDWatch works out the machine behind it:
+its mount address, an ssh host from `~/.ssh/config` that reaches it, and the folder the share
+is on that machine. From then on a path written on that machine opens here, and — when an ssh
+host was found — its files are read, written and watched over ssh rather than through the
+mount. **Settings → Other machines → Edit…** shows and corrects this.
+
+**For an agent.** To hand the user a file, print either of:
+
+```
+mdwatch://open?path=<url-encoded path>&line=<n>
+mdw <path>:<n>
+```
+
+The path may be the agent's own view of the file; MDWatch translates it.
+
+### New files
+
+`⌘N` makes `Untitled.md` beside the file that is open (or in the notes folder from Settings)
+and puts the cursor in it — no prompt. Once it starts with a heading, a save offers that
+heading as the file's name.
+
+From Finder: right-click a folder or the empty space inside one → **New Markdown File in
+MDWatch**. If the item is missing, enable MDWatch under System Settings → General → Login
+Items & Extensions → Finder Extensions. There is also a toolbar button: ⌘-drag
+`MDWatch.app/Contents/Resources/New Markdown File.app` into a Finder window's toolbar.
+
+### When an agent changes a file you are editing
+
+Nothing is discarded and nothing is overwritten. A strip above the document says the file
+changed on disk and offers **Show Diff**, **Take Theirs** and **Keep Mine**. A save that
+finds the disk changed since the file was opened writes nothing and shows the same strip.
 
 ### First five minutes
 
 | | |
 |---|---|
+| Open a file | `⌘K`, then paste a path or type part of a name |
+| Start a file | `⌘N` |
+| Make a container | Right-click the sidebar, or `⇧⌘N` |
+| Add files | Drag them in from Finder, **+ Add File**, or `+` on a greyed row |
+| Read a file | Click it. Markdown opens rendered, ready to edit |
+| See the source | **MD** in the toolbar. It shows the file's own text, exactly |
+| Save | `⌘S`. Nothing else writes to disk, and only the lines you changed are changed |
+| Send to an agent | Select text, click **Send to Agent**, or `⇧⌘A` |
+| Settings | `⌘,` for theme, autosave, text width, where opened files go, other machines |
+| Spot an agent's edit | The name turns brand-coloured with a `↻` in the sidebar |
+
+---|---|
 | Make a container | Right-click the sidebar, or `⌘N` |
 | Add files | Drag them in from Finder, or **+ Add File** |
 | Read a file | Click it. Markdown opens rendered, ready to edit |
@@ -228,17 +294,33 @@ recreates it in seconds.
 
 **Rebuilding does not update `/Applications`** — run both, in order.
 
-`build.sh` runs two gates before it compiles:
+`build.sh` runs its gates before it compiles:
 
 - **Module boundaries** — `MDCore` must not import AppKit, WebKit, `UserDefaults` or
   `DispatchSource`. A violating import fails the build, not a review.
+- **No disk access above the platform layer** — the UI may not call `FileManager` or read a
+  file itself. Everything goes through `FileSystemPort.run`, which runs off the main thread
+  with a deadline. This is the fence behind "the window never freezes on a file".
+- **No file over 500 lines.**
 - **Contrast** — every text-on-surface pair is checked against WCAG AA in both themes.
 
-Tests:
+Tests, all of them, with one command:
 
 ```sh
-swift test
+./scripts/check.sh          # --fast skips the corpus and the app scenarios
 ```
+
+| Layer | What it runs | Proves |
+|---|---|---|
+| `swift test` | the core against plain inputs; the platform against real temp files and, when reachable, a real remote machine over ssh | the rules, and that files behave |
+| `npm test` in `web/` | the merge that keeps a file's formatting, and the document state | a save changes only what was edited |
+| `npm run test:page` | the shipped page in WebKit | what the user sees and what a save would write |
+| `npm run test:corpus` | every Markdown file in your own containers, loaded and saved in the page; nothing is written | fidelity on real documents |
+| `scripts/smoke/run.py` | the built app, launched with its own settings and a temp folder, driven without a mouse | launch, every way in, saving, conflicts, containers, new files |
+
+The app scenarios read the app's event log (one JSON line per thing it does, on stderr and
+in the unified log under `app.mdwatch.MDWatch`) and drive it through `mdwatch://automation/…`
+links, which the app accepts only when started with `MDWATCH_AUTOMATION=1`.
 
 To package a disk image from a build:
 
