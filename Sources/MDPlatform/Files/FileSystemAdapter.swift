@@ -1,0 +1,221 @@
+import Foundation
+import MDCore
+
+// FileSystemPort for this Mac: picks the transport for each path, falls back when a
+// machine cannot be reached, and keeps blocking work off the main thread.
+
+public final class FileSystemAdapter: FileSystemPort {
+
+    private let local = LocalTransport()
+    private let controlDirectory: URL
+    private let lock = NSLock()
+    private var locations: [Location] = []
+    private var remotes: [String: SSHTransport] = [:]
+    /// Hosts that did not answer, and when to try them again.
+    private var unreachableUntil: [String: Date] = [:]
+
+    private let work = DispatchQueue(label: "app.mdwatch.files", qos: .userInitiated, attributes: .concurrent)
+    /// Calls that passed their deadline and have still not returned. Each holds a thread.
+    private var stuck = 0
+    private static let maxStuck = 12
+    private static let retryUnreachableAfter: TimeInterval = 20
+
+    public init(controlDirectory: URL = Paths.controlSockets) {
+        self.controlDirectory = controlDirectory
+    }
+
+    /// Called on the main thread whenever the user's locations change.
+    public func setLocations(_ locations: [Location]) {
+        lock.lock(); defer { lock.unlock() }
+        self.locations = locations
+    }
+
+    // MARK: - Routing
+
+    private struct Route {
+        let transport: FileTransport
+        let path: String
+        let host: String?
+    }
+
+    /// The preferred way to `path`, and whether it is a remote machine.
+    private func route(_ path: String) -> Route {
+        lock.lock(); defer { lock.unlock() }
+        let owner = locations.filter { $0.holds(local: path) }
+            .max { $0.localRoot.count < $1.localRoot.count }
+        guard let owner, let host = owner.sshHost, !host.isEmpty,
+              let remote = owner.remotePath(forLocal: path),
+              (unreachableUntil[host] ?? .distantPast) < Date() else {
+            return Route(transport: local, path: path, host: nil)
+        }
+        let transport = remotes[host] ?? SSHTransport(host: host, controlDirectory: controlDirectory)
+        remotes[host] = transport
+        return Route(transport: transport, path: remote, host: host)
+    }
+
+    /// Runs `body` on the preferred transport; if that machine cannot be reached, says so
+    /// once and uses the local path (the mount) instead.
+    private func via<T>(_ url: URL, _ body: (FileTransport, String) throws -> T) throws -> T {
+        dispatchPrecondition(condition: .notOnQueue(.main))
+        let route = route(url.path)
+        do {
+            return try body(route.transport, route.path)
+        } catch let failure as SSHTransport.Unreachable {
+            guard let host = route.host else { throw failure }
+            markUnreachable(host, failure.detail)
+            return try body(local, url.path)
+        }
+    }
+
+    private func markUnreachable(_ host: String, _ detail: String) {
+        lock.lock()
+        unreachableUntil[host] = Date().addingTimeInterval(Self.retryUnreachableAfter)
+        lock.unlock()
+        EventLog.emit("transport.fallback", ["host": host, "detail": detail])
+    }
+
+    /// Which pass a file belongs to when many are checked together. Files reached the
+    /// same way are checked in one call; a way that hangs holds up only its own files.
+    public func transportKey(for url: URL) -> String {
+        if let host = route(url.path).host { return "ssh:" + host }
+        return VolumePath.root(for: url) ?? "local"
+    }
+
+    // MARK: - FileSystemPort
+
+    public func read(_ url: URL) throws -> FileContents {
+        try via(url) { try $0.read($1) }
+    }
+
+    public func write(_ text: String, encoding: UInt, to url: URL) throws -> Date? {
+        try via(url) { try $0.write(text, encoding: encoding, to: $1) }
+    }
+
+    public func stamps(of urls: [URL]) -> [URL: FileStamp] {
+        dispatchPrecondition(condition: .notOnQueue(.main))
+        var out: [URL: FileStamp] = [:]
+        // Grouped so a remote machine is asked once for all of its files.
+        for (_, group) in Dictionary(grouping: urls, by: transportKey(for:)) {
+            let routed = group.map { ($0, route($0.path)) }
+            guard let first = routed.first else { continue }
+            let answers: [String: FileStamp]
+            let keyed: [(URL, String)]
+            do {
+                answers = try first.1.transport.stamps(of: routed.map { $0.1.path })
+                keyed = routed.map { ($0.0, $0.1.path) }
+            } catch {
+                if let host = first.1.host { markUnreachable(host, "\(error)") }
+                answers = (try? local.stamps(of: group.map(\.path))) ?? [:]
+                keyed = group.map { ($0, $0.path) }
+            }
+            for (url, path) in keyed { if let stamp = answers[path] { out[url] = stamp } }
+        }
+        return out
+    }
+
+    public func exists(_ url: URL) -> Bool {
+        (try? via(url) { try $0.exists($1) }) ?? false
+    }
+
+    public func contents(of url: URL) -> [URL] {
+        let route = route(url.path)
+        guard let children = try? via(url, { try $0.contents(of: $1) }) else { return [] }
+        // Remote answers are in the remote machine's paths; hand back this Mac's.
+        guard route.host != nil, children.first?.hasPrefix(route.path) == true else {
+            return children.map { URL.file($0) }
+        }
+        return children.map { URL.file(url.path + $0.dropFirst(route.path.count)) }
+    }
+
+    public func createDirectory(at url: URL) throws {
+        try via(url) { try $0.createDirectory(at: $1) }
+    }
+
+    public func move(_ url: URL, to destination: URL) throws {
+        let target = route(destination.path)
+        try via(url) { transport, path in
+            // Both ends resolve the same way: a rename stays inside one folder.
+            try transport.move(path, to: transport is LocalTransport ? destination.path : target.path)
+        }
+    }
+
+    public func hasTrash(for url: URL) -> Bool {
+        guard route(url.path).host == nil else { return false }
+        return (try? FileManager.default.url(for: .trashDirectory, in: .allDomainsMask,
+                                             appropriateFor: url, create: false)) != nil
+    }
+
+    public func delete(_ url: URL) throws {
+        try via(url) { try $0.delete($1) }
+    }
+
+    /// Files on a remote machine whose path contains `query`, as this Mac's paths.
+    public func find(_ query: String, in location: Location, limit: Int = 30) -> [URL] {
+        dispatchPrecondition(condition: .notOnQueue(.main))
+        guard let host = location.sshHost, let root = location.remoteRoot,
+              let ssh = route(location.localRoot).transport as? SSHTransport, ssh.host == host,
+              let hits = try? ssh.find(query, under: root, extensions: FileTypes.markdown, limit: limit)
+        else { return [] }
+        return hits.compactMap { location.localPath(forRemote: $0) }.map { URL.file($0) }
+    }
+
+    public func run<T>(deadline: TimeInterval,
+                       _ work: @escaping () throws -> T,
+                       completion: @escaping (Result<T, Error>) -> Void) {
+        lock.lock()
+        let tooMany = stuck >= Self.maxStuck
+        lock.unlock()
+        guard !tooMany else {
+            DispatchQueue.main.async { completion(.failure(FileSystemError.busy)) }
+            return
+        }
+
+        // Whichever of "the work finished" and "the deadline passed" comes first answers.
+        var answered = false          // main thread only
+        var late = false              // guarded by `lock`
+
+        self.work.async {
+            let result = Result { try work() }
+            self.lock.lock()
+            if late { self.stuck -= 1 }
+            self.lock.unlock()
+            DispatchQueue.main.async {
+                guard !answered else { return }
+                answered = true
+                completion(result)
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + deadline) {
+            guard !answered else { return }
+            answered = true
+            self.lock.lock()
+            late = true
+            self.stuck += 1
+            self.lock.unlock()
+            EventLog.emit("files.timeout", ["deadline": deadline])
+            completion(.failure(FileSystemError.timedOut))
+        }
+    }
+}
+
+/// Well-known places, so nothing above this module asks the system for them.
+public enum Paths {
+    public static var home: URL { URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true) }
+
+    public static var applicationSupport: URL {
+        home.appendingPathComponent("Library/Application Support/MDWatch", isDirectory: true)
+    }
+
+    /// Where ssh keeps its shared-connection sockets. No spaces (ssh splits an option on
+    /// them) and short (a socket path is limited to about a hundred characters).
+    public static var controlSockets: URL {
+        home.appendingPathComponent("Library/Caches/MDWatch", isDirectory: true)
+    }
+
+    /// Mounted volumes — candidate homes for a path written on another machine.
+    public static func mountedVolumes() -> [URL] {
+        (try? FileManager.default.contentsOfDirectory(
+            at: URL(fileURLWithPath: "/Volumes", isDirectory: true), includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles])) ?? []
+    }
+}

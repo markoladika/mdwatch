@@ -1,0 +1,125 @@
+import XCTest
+@testable import MDPlatform
+import MDCore
+
+// The ssh transport against the real machine. Skipped when s20 cannot be reached, so the
+// suite still passes on a Mac without it.
+//
+// Test files live in ~/dev/s20_shared/mdwatch-test-<pid>/ on s20 and are removed afterwards.
+
+final class SSHTransportTests: XCTestCase {
+
+    private static let host = "s20-raw"
+    private let remoteDir = "/home/marko/dev/s20_shared/mdwatch-test-\(ProcessInfo.processInfo.processIdentifier)-\(Int.random(in: 0..<100000))"
+    private var ssh: SSHTransport!
+
+    override func setUpWithError() throws {
+        // Skipped only when plain ssh cannot reach the machine either. If plain ssh works
+        // and the transport does not, that is a failure — a skip here once hid one.
+        guard shell("echo up") == "up\n" else { throw XCTSkip("\(Self.host) is not reachable") }
+        ssh = SSHTransport(host: Self.host, controlDirectory: Paths.controlSockets)
+        try ssh.createDirectory(at: remoteDir)
+    }
+
+    override func tearDown() {
+        _ = shell("rm -rf '\(remoteDir)'")
+    }
+
+    @discardableResult
+    private func shell(_ command: String) -> String {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/ssh", isDirectory: false)
+        p.arguments = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", Self.host, command]
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        try? p.run()
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        return String(data: data, encoding: .utf8) ?? ""
+    }
+
+    func testWriteThenReadRoundTripsExactly() throws {
+        let path = remoteDir + "/a.md"
+        let text = "# Title\n\n- caf\u{E9}\n- `code` and 'quotes' and \"more\" $(not run) ; echo no\n"
+        _ = try ssh.write(text, encoding: FileContents.utf8, to: path)
+        XCTAssertEqual(try ssh.read(path).text, text)
+        XCTAssertEqual(shell("cat '\(path)'"), text, "the bytes on the server are the text")
+    }
+
+    /// The reason this transport exists: a write made ON the server is read back at once,
+    /// where the mount returned stale, zero-padded data for over ten seconds.
+    func testAServerSideInPlaceWriteIsReadImmediately() throws {
+        let path = remoteDir + "/a.md"
+        _ = try ssh.write("v0\n", encoding: FileContents.utf8, to: path)
+        _ = try ssh.read(path)
+        shell("printf 'changed in place on the server\\n' > '\(path)'")
+        XCTAssertEqual(try ssh.read(path).text, "changed in place on the server\n")
+    }
+
+    func testStampsChangeWithTheFileAndOmitWhatIsNotThere() throws {
+        let a = remoteDir + "/a.md", gone = remoteDir + "/gone.md"
+        _ = try ssh.write("one", encoding: FileContents.utf8, to: a)
+        let first = try ssh.stamps(of: [a, gone])
+        XCTAssertNotNil(first[a])
+        XCTAssertNil(first[gone])
+        shell("printf 'one two' > '\(a)'")
+        XCTAssertNotEqual(try ssh.stamps(of: [a])[a], first[a])
+    }
+
+    /// T2.9 — a save leaves nothing behind but the file: no temp file, no `._` side file.
+    func testTwentySavesLeaveOnlyTheFile() throws {
+        let path = remoteDir + "/a.md"
+        for i in 0..<20 { _ = try ssh.write("save \(i)\n", encoding: FileContents.utf8, to: path) }
+        XCTAssertEqual(shell("ls -A '\(remoteDir)'"), "a.md\n")
+    }
+
+    func testAWriteKeepsTheFilesPermissions() throws {
+        let path = remoteDir + "/a.md"
+        shell("printf 'x' > '\(path)' && chmod 640 '\(path)'")
+        _ = try ssh.write("y", encoding: FileContents.utf8, to: path)
+        XCTAssertEqual(shell("stat -c %a '\(path)'"), "640\n")
+    }
+
+    /// T4.9 — a path is data. Whatever it contains, nothing in it is executed.
+    func testAHostilePathIsOneLiteralArgument() throws {
+        let marker = remoteDir + "/marker"
+        for hostile in ["'; touch \(marker); echo '", "$(touch \(marker))", "`touch \(marker)`", "a\ntouch \(marker)\n", "\"; touch \(marker); \""] {
+            XCTAssertFalse(try ssh.exists(remoteDir + "/" + hostile))
+            _ = try? ssh.read(remoteDir + "/" + hostile)
+            _ = try? ssh.find(hostile, under: remoteDir, extensions: ["md"], limit: 5)
+        }
+        XCTAssertEqual(shell("ls -A '\(remoteDir)'"), "", "nothing was created")
+    }
+
+    func testFindLocatesAFileByAFragmentOfItsPath() throws {
+        try ssh.createDirectory(at: remoteDir + "/plans/deep")
+        _ = try ssh.write("x", encoding: FileContents.utf8, to: remoteDir + "/plans/deep/UNIQUE-NAME.md")
+        _ = try ssh.write("x", encoding: FileContents.utf8, to: remoteDir + "/plans/other.txt")
+        XCTAssertEqual(try ssh.find("deep/unique", under: remoteDir, extensions: ["md"], limit: 5),
+                       [remoteDir + "/plans/deep/UNIQUE-NAME.md"])
+    }
+
+    func testListMoveDelete() throws {
+        _ = try ssh.write("x", encoding: FileContents.utf8, to: remoteDir + "/a.md")
+        XCTAssertEqual(try ssh.contents(of: remoteDir), [remoteDir + "/a.md"])
+        try ssh.move(remoteDir + "/a.md", to: remoteDir + "/b.md")
+        XCTAssertTrue(try ssh.exists(remoteDir + "/b.md"))
+        XCTAssertThrowsError(try ssh.move(remoteDir + "/b.md", to: remoteDir + "/b.md"))
+        try ssh.delete(remoteDir + "/b.md")
+        XCTAssertFalse(try ssh.exists(remoteDir + "/b.md"))
+    }
+
+    func testAnErrorOnTheServerIsAnErrorHereNotASilentEmptyRead() {
+        XCTAssertThrowsError(try ssh.read(remoteDir + "/not-there.md")) {
+            guard case FileSystemError.remote = $0 else { return XCTFail("\($0)") }
+        }
+    }
+
+    func testAHostThatCannotBeReachedSaysSoQuickly() {
+        let nowhere = SSHTransport(host: "mdwatch-no-such-host.invalid", controlDirectory: Paths.controlSockets)
+        let started = Date()
+        XCTAssertThrowsError(try nowhere.read("/tmp/a.md")) { XCTAssertTrue($0 is SSHTransport.Unreachable, "\($0)") }
+        XCTAssertLessThan(Date().timeIntervalSince(started), 8)
+    }
+}

@@ -1,0 +1,336 @@
+import AppKit
+import MDCore
+import MDPlatform
+import MDBridge
+import MDUI
+
+// REQ-701 — the composition root: builds the parts and connects them. What happens when
+// a document event arrives is in AppDelegate+Documents; the home screen, send-to-agent
+// and the automation door each have their own file.
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+
+    // MARK: - Parts
+
+    let prefs: PreferencesAdapter = {
+        // An isolated settings domain, so a test run never reads or changes the real library.
+        if let suite = ProcessInfo.processInfo.environment["MDWATCH_DEFAULTS_SUITE"],
+           let defaults = UserDefaults(suiteName: suite) {
+            return PreferencesAdapter(defaults: defaults)
+        }
+        // REQ-1722 — the identifier changed at v0.1.0; carry the old domain's settings once.
+        let p = PreferencesAdapter()
+        p.migrateIfNeeded(from: "local.marko.mdwatch")
+        return p
+    }()
+    let dialogs = DialogAdapter()
+    let fs = FileSystemAdapter()
+    lazy var document = DocumentModel(fileSystem: fs)
+    lazy var saver = SaveCoordinator(document: document)
+    lazy var monitor = LibraryMonitor(fileSystem: fs)
+    lazy var settings = Settings(preferences: prefs,
+                                 defaultNotesFolder: Paths.home.appendingPathComponent("Documents/MDWatch", isDirectory: true))
+    lazy var store = ContainerStore(preferences: prefs)
+    lazy var locations = LocationStore(preferences: prefs)
+    lazy var volumes = VolumeReconnect(preferences: prefs)   // REQ-1760
+    lazy var recents = RecentFiles(preferences: prefs)       // REQ-118
+    let status = FileStatus()
+    let agentPort: AgentPort = ClipboardAdapter()
+    let watchdog = MainThreadWatchdog()
+
+    lazy var bridge = EditorBridge(resourceURL: Bundle.main.resourceURL!)
+    lazy var editor = EditorViewController(bridge: bridge, document: document, saver: saver)
+    lazy var sidebar = SidebarViewController(store: store, dialogs: dialogs, status: status,
+                                             fileSystem: fs, settings: settings)
+    lazy var toolbar = MainToolbar(actions: self, initialMode: settings.editorMode)
+    lazy var settingsWindow = SettingsWindowController(settings: settings)
+    lazy var quickOpen: QuickOpenPanel = {                    // REQ-119
+        let p = QuickOpenPanel(store: store, home: Paths.home) { [fs] typed, found in
+            // REQ-121 — every mounted volume is a candidate home for a path written on
+            // another machine. Asked off the main thread.
+            fs.run(deadline: 4, { QuickOpen.locate(typed, volumes: Paths.mountedVolumes(), exists: fs.exists) }) {
+                found((try? $0.get()) ?? nil)
+            }
+        }
+        p.onOpen = { [weak self] url in self?.openFromAnywhere(url) }
+        return p
+    }()
+    var composeSheet: ComposeSheetController?
+
+    var window: NSWindow!
+    private var split: NSSplitViewController!
+    private var sidebarItem: NSSplitViewItem!
+    private var appearanceObserver: NSKeyValueObservation?
+
+    // MARK: - State the extensions share
+
+    var previousSelection: URL?
+    /// What the status strip is showing, so its buttons know what they act on.
+    var strip: Strip = .none
+    /// Files handed over by Finder before the window existed.
+    var pendingOpen: [URL] = []
+    /// Files this app wrote a moment ago; their change notice is our own.
+    var savedByUs: [String: Date] = [:]
+
+    // MARK: - Launch
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        fs.setLocations(locations.all)
+        locations.onChange = { [weak self] in
+            guard let self else { return }
+            self.fs.setLocations(self.locations.all)
+            self.startWatchingLibrary()
+        }
+
+        document.onEvent = { [weak self] in self?.handle($0) }
+        monitor.onUpdate = { [weak self] changed, missing in self?.libraryChanged(changed, missing: missing) }
+        sidebar.onSelect = { [weak self] in self?.selectDocument($0) }
+        sidebar.onLibraryChanged = { [weak self] in self?.libraryEdited() }
+        editor.onAgentContext = { [weak self] payload in self?.presentCompose(payload) }
+        editor.onSendRequested = { [weak self] in self?.sendToAgent() }      // REQ-1614
+        editor.onSaveRequested = { [weak self] in self?.saver.save() }       // REQ-123
+        editor.onHomeAction = { [weak self] action, path in self?.handleHome(action, path) }
+        editor.onBannerAction = { [weak self] in self?.stripAction($0) }
+        settings.onChange = { [weak self] in self?.applySettings() }
+        store.onLoadFailure = { [weak self] message in self?.dialogs.presentError(message) }
+
+        buildWindow()
+        NSApp.mainMenu = MainMenu.build(.init(addFiles: #selector(addFiles),
+                                              save: #selector(saveDocument),
+                                              newContainer: #selector(newContainer),
+                                              toggleSidebar: #selector(toggleSidebarAction),
+                                              settings: #selector(openSettingsAction),
+                                              sendToAgent: #selector(sendToAgent),
+                                              zoomIn: #selector(zoomInAction),
+                                              zoomOut: #selector(zoomOutAction),
+                                              zoomReset: #selector(zoomResetAction),
+                                              quickOpen: #selector(showQuickOpen),
+                                              goHome: #selector(goHome),
+                                              target: self))
+        appearanceObserver = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
+            guard let self, self.settings.theme == .system else { return }
+            self.bridge.setTheme(.system, systemIsDark: self.systemIsDark)
+        }
+
+        applySettings()
+        updateTitle()
+        refreshHome()                        // REQ-118
+        startWatchingLibrary()
+        reconnectVolumes()                   // REQ-1760 — in the background
+        restoreLastDocument()
+        NSApp.activate(ignoringOtherApps: true)
+
+        watchdog.start()
+        Automation.listen { [weak self] in self?.automate($0) }
+        // One runloop turn later: the window is up and the main thread is free again.
+        DispatchQueue.main.async { EventLog.emit("launch.ready", ["ms": EventLog.uptimeMs]) }
+    }
+
+    private func buildWindow() {
+        split = NSSplitViewController()
+        sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar)
+        sidebarItem.minimumThickness = 180
+        sidebarItem.maximumThickness = 360
+        sidebarItem.canCollapse = true                       // REQ-1404
+        split.addSplitViewItem(sidebarItem)
+        split.addSplitViewItem(NSSplitViewItem(viewController: editor))
+
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 680),
+                          styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                          backing: .buffered, defer: false)
+        window.contentViewController = split
+        window.delegate = self
+        window.center()
+        window.setFrameAutosaveName("MDWatchMain")
+        window.minSize = NSSize(width: 880, height: 560)      // DESIGN.md §5
+        window.toolbar = toolbar.toolbar
+        window.toolbarStyle = .unifiedCompact                 // REQ-1405
+        window.titleVisibility = .hidden                      // REQ-1625 — ours is styled
+        window.makeKeyAndOrderFront(nil)
+
+        // REQ-1516 — restore collapse AFTER the split view is on screen. Setting it
+        // before the hierarchy loads leaves the divider in a state the toggle cannot
+        // recover, which looks exactly like the files having vanished.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.sidebarItem.isCollapsed = !self.settings.sidebarVisible
+        }
+    }
+
+    /// Files Finder handed over at launch win; otherwise the file open last time.
+    private func restoreLastDocument() {
+        if !pendingOpen.isEmpty {
+            let queued = pendingOpen
+            pendingOpen = []
+            openNow(queued)
+        } else if let last = store.lastSelected,
+                  store.containers.contains(where: { $0.paths.contains(last.path) }) {
+            // One turn later, so the outline has its rows.
+            DispatchQueue.main.async { [weak self] in self?.sidebar.select(last) }
+        }
+    }
+
+    /// REQ-1760 — bring back any network volume the library needs. Mounting a dead host
+    /// blocks for the network timeout, so none of this runs on the main thread, and the
+    /// window does not wait for it.
+    private func reconnectVolumes() {
+        let tracked = store.containers.flatMap(\.urls)
+        fs.run(deadline: 30, { [volumes] () -> Int in
+            let missing = volumes.missingVolumes(for: tracked)
+            let restored = missing.filter { attempt in
+                volumes.reconnect(attempt) { NSWorkspace.shared.open($0) }
+            }
+            volumes.remember(tracked)
+            return missing.count - restored.count
+        }) { [weak self] result in
+            guard let self else { return }
+            let failed = (try? result.get()) ?? 0
+            EventLog.emit("volumes.reconnected", ["failed": failed])
+            if failed > 0 {
+                self.show(Banner(.info, "Could not reconnect \(failed == 1 ? "a drive" : "\(failed) drives") your files live on. Their rows are marked.",
+                                 hideAfterMs: 6000), as: .none)
+            }
+            // A file that could not be read before the drive was back gets another try.
+            if case .cannotRead(let url) = self.strip { self.document.open(url) }
+        }
+    }
+
+    // MARK: - Settings
+
+    func applySettings() {
+        bridge.setTheme(settings.theme, systemIsDark: systemIsDark)
+        bridge.setMode(settings.editorMode)
+        bridge.setZoom(settings.zoom)         // REQ-1506
+        bridge.setFitWidth(settings.fitWidth) // REQ-1509
+        toolbar.reflectZoom(settings.zoom)
+        toolbar.reflectTheme(isDark: settings.theme == .dark
+                             || (settings.theme == .system && systemIsDark))
+        // Native chrome follows the chosen theme too (REQ-1206).
+        switch settings.theme {
+        case .system: NSApp.appearance = nil
+        case .light:  NSApp.appearance = NSAppearance(named: .aqua)
+        case .dark:   NSApp.appearance = NSAppearance(named: .darkAqua)
+        }
+    }
+
+    private var systemIsDark: Bool {
+        NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+    }
+
+    // MARK: - Menu actions
+
+    @objc func addFiles()            { sidebar.addFiles() }
+    @objc func saveDocument()        { saver.save() }
+    @objc func newContainer()        { sidebar.newContainer() }
+    @objc func showQuickOpen()       { quickOpen.present(over: window) }
+    @objc func toggleSidebarAction() { toggleSidebar() }
+    @objc func openSettingsAction()  { openSettings() }
+    @objc func zoomInAction()        { zoomIn() }
+    @objc func zoomOutAction()       { zoomOut() }
+    @objc func zoomResetAction()     { zoomReset() }
+
+    /// REQ-128 — back to the home screen, through the same guard as switching files.
+    @objc func goHome() {
+        selectDocument(nil)
+    }
+
+    // MARK: - Title — REQ-1621
+
+    private static let clock: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return f
+    }()
+
+    /// REQ-1624 — long names get their middle removed, keeping the start and the extension.
+    private static func trimmed(_ name: String, to limit: Int) -> String {
+        guard name.count > limit else { return name }
+        let keep = (limit - 1) / 2
+        return name.prefix(keep) + "…" + name.suffix(keep)
+    }
+
+    func updateTitle() {
+        guard let url = document.currentURL else {
+            window?.title = "MDWatch"
+            toolbar.reflectTitle(document: nil, detail: nil, isDirty: false)
+            return
+        }
+        let name = Self.trimmed(url.lastPathComponent, to: 44)
+        var detail: String?
+        if let modified = document.lastModified {
+            let time = Self.clock.string(from: modified)
+            switch document.lastWriter {
+            case .you:      detail = "saved \(time)"
+            case .external: detail = "updated \(time)"
+            case .unknown:  detail = time
+            }
+        }
+        // The window title still carries it, for Mission Control and the Window menu.
+        window?.title = "MDWatch — \(name)" + (detail.map { " — \($0)" } ?? "") + (document.isDirty ? " •" : "")
+        toolbar.reflectTitle(document: name, detail: detail, isDirty: document.isDirty)
+    }
+}
+
+// MARK: - Toolbar
+
+extension AppDelegate: ToolbarActions {
+    func toggleSidebar() {
+        sidebarItem.animator().isCollapsed.toggle()
+        settings.sidebarVisible = !sidebarItem.isCollapsed
+    }
+
+    func setEditorMode(_ mode: EditorMode) {
+        settings.editorMode = mode
+        bridge.setMode(mode)
+    }
+
+    func zoomIn()    { settings.zoom += Settings.zoomStep }     // REQ-1506
+    func zoomOut()   { settings.zoom -= Settings.zoomStep }
+    func zoomReset() { settings.zoom = 1.0 }
+
+    /// REQ-1518 — one click flips light <-> dark.
+    func toggleTheme() {
+        switch settings.theme {
+        case .system: settings.theme = systemIsDark ? .light : .dark
+        case .light:  settings.theme = .dark
+        case .dark:   settings.theme = .light
+        }
+    }
+
+    func openSettings()        { settingsWindow.present() }
+    func toggleAllContainers() { sidebar.toggleAllContainers() }   // REQ-1770
+    func showLegend()          { LegendPanel.show(over: window) }  // REQ-120
+}
+
+// MARK: - Window and app lifecycle — REQ-110
+
+extension AppDelegate: NSWindowDelegate {
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        leaveDocumentNow { [weak self] in self?.window.close() }
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // Unsaved work is saved, and the save has LANDED, before the process goes away.
+        var answeredInline: Bool?
+        var returned = false
+        leaveDocument(then: {
+            if returned { NSApp.reply(toApplicationShouldTerminate: true) } else { answeredInline = true }
+        }, cancelled: {
+            if returned { NSApp.reply(toApplicationShouldTerminate: false) } else { answeredInline = false }
+        })
+        returned = true
+        if let answeredInline { return answeredInline ? .terminateNow : .terminateCancel }
+        return .terminateLater
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { true }
+
+    /// True when it is fine to go right now; otherwise `proceed` runs once it is.
+    private func leaveDocumentNow(_ proceed: @escaping () -> Void) -> Bool {
+        var inline = false, returned = false
+        leaveDocument(then: { if returned { proceed() } else { inline = true } }, cancelled: {})
+        returned = true
+        return inline
+    }
+}

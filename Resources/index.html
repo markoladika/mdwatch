@@ -228,6 +228,33 @@
   #bubble button:hover { background: var(--accent-wash); }
   #bubble .hint { color: var(--text-muted); padding-right: 6px; font-weight: 400; }
 
+  /* The status strip: loading, cannot-read, conflict. Never modal — the document
+     stays usable underneath it. */
+  #banner {
+    display: none; position: fixed; top: 0; left: 0; right: 0; z-index: 9000;
+    background: var(--surface-sunken); color: var(--text-primary);
+    border-bottom: 1px solid var(--border);
+    font: 12px -apple-system, system-ui, sans-serif;
+  }
+  #banner.shown { display: block; }
+  #banner .line { display: flex; align-items: center; gap: 10px; padding: 7px 14px; }
+  #banner .text { flex: 1 1 auto; min-width: 0; }
+  #banner[data-kind="error"] .text::before    { content: "\26A0\FE0E  "; }
+  #banner[data-kind="conflict"] .text::before { content: "\21C4  "; color: var(--accent-deep); }
+  #banner[data-kind="conflict"] { background: var(--accent-wash); border-bottom-color: var(--accent-line); }
+  #banner button {
+    font: inherit; padding: 3px 10px; border-radius: 5px; flex: none;
+    border: 1px solid var(--border); background: var(--surface-raised);
+    color: var(--text-primary); cursor: default;
+  }
+  #banner button.primary { border-color: var(--accent-line); color: var(--accent-deep); font-weight: 600; }
+  #banner pre {
+    display: none; margin: 0; padding: 10px 14px; max-height: 40vh; overflow: auto;
+    border-top: 1px solid var(--border); background: var(--surface-raised);
+    font: 11px ui-monospace, Menlo, monospace; white-space: pre-wrap;
+  }
+  #banner.diff pre { display: block; }
+
   /* ------------------------------------------------------------------ *
    * REQ-1514 — own every content colour.
    *
@@ -368,6 +395,7 @@
 </div></div>
 <div id="app" style="display:none"></div>
 <div id="source"></div>
+<div id="banner"><div class="line"><span class="text"></span><span class="actions"></span></div><pre></pre></div>
 <div id="bubble"><span class="hint"></span><button id="bubble-send">Send to Agent</button></div>
 <script src="toastui-editor-all.min.js"></script>
 <script src="cm-markdown.min.js"></script>
@@ -503,13 +531,60 @@ function reportChangeNow(){
   post({type: now === baseline[key] ? 'clean' : 'dirty'});
 }
 
-// Called from Swift on ⌘S.
+// Called from Swift when a save starts. The text goes out; nothing is marked clean yet.
+//
+// The baselines move only when Swift confirms the bytes are on disk (saveCommitted). A
+// save that is refused or fails leaves the document exactly as unsaved as it was.
+let pendingSave = null;
+
 function requestSave(){
   const markdown = currentMarkdown();
-  // Saved content is the new clean baseline for BOTH views.
-  baseline.markdown = markdown;
-  baseline.preview = editor ? editor.getMarkdown() : markdown;
+  pendingSave = { markdown: markdown, preview: editor ? editor.getMarkdown() : markdown };
   post({type:'saveContent', markdown: markdown});
+}
+
+function saveCommitted(){
+  if (!pendingSave) return;
+  baseline.markdown = pendingSave.markdown;
+  baseline.preview = pendingSave.preview;
+  pendingSave = null;
+  reportChangeNow();          // typed while the save was in flight? still dirty
+}
+
+function saveRejected(){ pendingSave = null; }
+
+// The status strip. `payload` is null to hide it, or
+//   { kind: 'progress'|'info'|'error'|'conflict', text, actions: [{id, title, primary}],
+//     theirs: text to diff against (conflicts), hideAfter: ms }
+let bannerTimer = null;
+
+function setBanner(payload){
+  const el = document.getElementById('banner');
+  clearTimeout(bannerTimer);
+  const data = typeof payload === 'string' ? JSON.parse(payload) : payload;
+  if (!data) { el.className = ''; return; }
+
+  el.dataset.kind = data.kind;
+  el.querySelector('.text').textContent = data.text;
+  const actions = el.querySelector('.actions');
+  actions.innerHTML = '';
+  (data.actions || []).forEach(function(a){
+    const b = document.createElement('button');
+    b.textContent = a.title;
+    if (a.primary) b.className = 'primary';
+    b.onclick = function(){
+      if (a.id === 'showDiff') {
+        el.querySelector('pre').textContent =
+          MDWSource.changeBlock(data.theirs || '', currentMarkdown()) || 'No difference.';
+        el.classList.toggle('diff');
+        return;
+      }
+      post({type:'banner', action: a.id});
+    };
+    actions.appendChild(b);
+  });
+  el.className = 'shown';
+  if (data.hideAfter) bannerTimer = setTimeout(function(){ el.className = ''; }, data.hideAfter);
 }
 
 // REQ-123 — ⌘S, caught here because AppKit never sees it.
@@ -719,6 +794,21 @@ function setTheme(theme, systemIsDark){
 function applyEditorTheme(dark){
   ['#app', '.toastui-editor-defaultUI', '.toastui-editor-main']
     .forEach(sel => document.querySelector(sel)?.classList.toggle('toastui-editor-dark', dark));
+}
+
+// The automation door (Automation.swift). Does what a keystroke would: puts text into
+// whichever view is showing, through the editor's own input path.
+function automationType(text){
+  if (currentMode === 'markdown') { ensureSource().value = source.value + text; return; }
+  ensureEditor();
+  editor.moveCursorToEnd();
+  editor.insertText(text);
+}
+
+function automationReport(id){
+  post({type:'automationReport', id: id, mode: currentMode, markdown: currentMarkdown(),
+        clean: isClean(), banner: document.getElementById('banner').className === '' ? ''
+          : document.getElementById('banner').dataset.kind + ': ' + document.querySelector('#banner .text').textContent});
 }
 
 post({type:'ready'});

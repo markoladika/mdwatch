@@ -48,9 +48,14 @@ public struct DialogAdapter: DialogPort {
 /// REQ-110 — the three-way prompt shown before unsaved work would be lost.
 public enum DiscardPrompt {
 
-    public enum Choice { case save, discard, cancel }
+    public enum Choice: String { case save, discard, cancel }
+
+    /// One answer given in advance, used once. Set only by the automation door, which
+    /// cannot press a button in a modal alert.
+    public static var scripted: Choice?
 
     public static func ask(fileName: String) -> Choice {
+        if let answer = scripted { scripted = nil; return answer }
         let alert = NSAlert()
         alert.messageText = "Save changes to \(fileName)?"
         alert.informativeText = "Your changes will be lost if you don't save them."

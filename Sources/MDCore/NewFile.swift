@@ -33,7 +33,7 @@ public enum NewFile {
         name = name.trimmingCharacters(in: CharacterSet(charactersIn: "-. "))
 
         guard !name.isEmpty else { return nil }
-        if !FileTypes.isSupported(URL(fileURLWithPath: name)) { name += ".md" }
+        if !FileTypes.isSupported(URL.file(name)) { name += ".md" }
         return name
     }
 

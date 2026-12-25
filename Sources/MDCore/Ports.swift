@@ -5,44 +5,78 @@ import Foundation
 // MDCore states what it needs; MDPlatform supplies it; the composition root injects it.
 // Nothing here references UserDefaults, DispatchSource, AppKit or WebKit.
 
-/// Reading and writing document files.
-public protocol FileSystemPort {
-    /// Immediate children of a directory, files and folders alike. Empty when the
-    /// path is not a readable directory. REQ-1750.
-    func contents(of url: URL) -> [URL]
+/// A file's text, and what is needed to write it back the way it was found.
+public struct FileContents: Equatable {
+    public let text: String
+    public let modified: Date?
+    /// `String.Encoding.rawValue` the file was read with, so a save keeps it.
+    public let encoding: UInt
 
-    /// Returns the file's contents, or throws if it cannot be read.
-    func read(_ url: URL) throws -> String
-    /// REQ-131 — the same read, off the calling thread.
-    ///
-    /// Reading from a volume that has gone away blocks for the mount's timeout. Doing
-    /// that on the main thread freezes the window, which is why opening used to be
-    /// gated on a cached "is it missing" flag — a cache that went stale and refused to
-    /// open files that were perfectly fine. Asynchronous reading removes the need for
-    /// the gate entirely. The completion arrives on the main thread.
-    func read(_ url: URL, completion: @escaping (Result<String, Error>) -> Void)
-    /// Writes atomically — the whole file lands or none of it does.
-    func writeAtomically(_ contents: String, to url: URL) throws
-    /// REQ-124 — the same write, off the calling thread.
-    ///
-    /// Writing to a network volume can block for seconds; doing it on the main thread
-    /// spins the beachball on every save. The completion arrives on the main thread so
-    /// callers can touch UI state without hopping again.
-    func writeAtomically(_ contents: String, to url: URL,
-                         completion: @escaping (Error?) -> Void)
-    func exists(_ url: URL) -> Bool
-    /// REQ-1621 — when the file was last written, for the title line.
-    func modificationDate(_ url: URL) -> Date?
+    public static let utf8: UInt = 4
+
+    public init(text: String, modified: Date? = nil, encoding: UInt = FileContents.utf8) {
+        self.text = text
+        self.modified = modified
+        self.encoding = encoding
+    }
 }
 
-/// Watching a single file for external change.
+/// Enough to tell that a file changed without reading it.
+public struct FileStamp: Equatable {
+    public let modified: Date
+    public let size: UInt64
+    public init(modified: Date, size: UInt64) { self.modified = modified; self.size = size }
+}
+
+public enum FileSystemError: Error, Equatable {
+    /// The call did not return before its deadline. The volume is slow or gone.
+    case timedOut
+    /// Too many earlier calls are still stuck; a new one would only join them.
+    case busy
+    /// The bytes are not text this app can show.
+    case unreadable(String)
+    /// The remote machine answered with an error, or did not answer.
+    case remote(String)
+}
+
+/// Files, wherever they live.
 ///
-/// Implementations must survive atomic saves, which replace the inode (REQ-202).
-public protocol WatcherPort {
-    /// Begins watching `url`. Any previous watch is cancelled.
-    /// `onChange` fires on the main queue.
-    func watch(_ url: URL, onChange: @escaping () -> Void)
-    func stop()
+/// Every primitive BLOCKS and may block for a long time on a network volume. None may be
+/// called on the main thread — the platform adapter traps if one is. `run` is the one way
+/// to use them from the main thread: it runs the work elsewhere and answers on main, with
+/// a deadline, so a dead volume costs a message rather than a frozen window.
+public protocol FileSystemPort {
+    func read(_ url: URL) throws -> FileContents
+    /// Atomic: the whole file lands or none of it does. Returns the new modification date.
+    @discardableResult
+    func write(_ text: String, encoding: UInt, to url: URL) throws -> Date?
+    /// Stamps for the files that exist; a missing file is simply absent from the answer.
+    func stamps(of urls: [URL]) -> [URL: FileStamp]
+    func exists(_ url: URL) -> Bool
+    /// Immediate children of a directory. Empty when it is not a readable directory.
+    func contents(of url: URL) -> [URL]
+    func createDirectory(at url: URL) throws
+    func move(_ url: URL, to destination: URL) throws
+    /// Whether `delete` can put this file in a Trash, or will remove it for good.
+    func hasTrash(for url: URL) -> Bool
+    func delete(_ url: URL) throws
+
+    /// Runs `work` off the main thread and delivers its result on the main thread.
+    /// After `deadline` seconds the completion receives `.timedOut` and a late result
+    /// is dropped.
+    func run<T>(deadline: TimeInterval,
+                _ work: @escaping () throws -> T,
+                completion: @escaping (Result<T, Error>) -> Void)
+}
+
+public extension FileSystemPort {
+    /// Long enough for a slow share, short enough that the user is told.
+    static var defaultDeadline: TimeInterval { 5 }
+
+    func run<T>(_ work: @escaping () throws -> T,
+                completion: @escaping (Result<T, Error>) -> Void) {
+        run(deadline: Self.defaultDeadline, work, completion: completion)
+    }
 }
 
 /// Small, durable key-value state: the tracked file list and last selection.

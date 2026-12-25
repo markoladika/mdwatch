@@ -38,9 +38,33 @@ public enum ProtectedFolders {
     ///
     /// Takes `home` rather than asking the system: `MDCore` must not (REQ-704).
     public static func isGated(_ url: URL, home: URL) -> Bool {
-        let root = home.standardizedFileURL.path
-        let path = url.standardizedFileURL.path
+        // Plain text comparison: tracked paths are absolute, and asking the system to
+        // standardise one makes it look at the disk — on the main thread, per file.
+        let root = home.path
+        let path = URL.lexicallyNormalized(url.path)      // so `dev/../Downloads` cannot sneak past
         return names.contains { path.hasPrefix("\(root)/\($0)/") }
+    }
+}
+
+public extension URL {
+    /// A file URL built WITHOUT asking the disk.
+    ///
+    /// `URL(fileURLWithPath:)` stats the path to learn whether it is a directory. Doing
+    /// that for every tracked file on a network share took six seconds of main thread at
+    /// launch (measured 2026-12-25). Everything that turns a stored path into a URL uses
+    /// this instead; `check-boundaries.sh` refuses the other form.
+    static func file(_ path: String) -> URL { URL(fileURLWithPath: path, isDirectory: false) }
+
+    /// Resolves `.` and `..` by reading the text alone. The system's own standardising
+    /// looks at the disk to do it, which is exactly what must not happen per tracked file.
+    static func lexicallyNormalized(_ path: String) -> String {
+        var parts: [Substring] = []
+        for part in path.split(separator: "/", omittingEmptySubsequences: true) {
+            if part == "." { continue }
+            if part == ".." { if !parts.isEmpty { parts.removeLast() }; continue }
+            parts.append(part)
+        }
+        return (path.hasPrefix("/") ? "/" : "") + parts.joined(separator: "/")
     }
 }
 

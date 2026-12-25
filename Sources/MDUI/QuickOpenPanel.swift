@@ -13,9 +13,13 @@ public final class QuickOpenPanel: NSObject, NSTextFieldDelegate,
 
     private let store: ContainerStore
     private let home: URL
-    private let exists: (URL) -> Bool
-    /// Mounted volumes, for resolving a path written on another machine (REQ-121).
-    private let volumes: () -> [URL]
+    /// Finds where a typed path really is (REQ-121). Asks the disk, so it answers later
+    /// and never on the caller's turn.
+    private let locate: (URL, @escaping (URL?) -> Void) -> Void
+    /// Bumped on every keystroke; an answer for an older query is dropped.
+    private var generation = 0
+    private var isLocating = false
+    private var openWhenLocated = false
 
     private var panel: NSPanel?
     /// The window to hand focus back to. Closing a panel without restoring it leaves the
@@ -40,12 +44,10 @@ public final class QuickOpenPanel: NSObject, NSTextFieldDelegate,
     public var onOpen: ((URL) -> Void)?
 
     public init(store: ContainerStore, home: URL,
-                exists: @escaping (URL) -> Bool,
-                volumes: @escaping () -> [URL]) {
+                locate: @escaping (URL, @escaping (URL?) -> Void) -> Void) {
         self.store = store
         self.home = home
-        self.exists = exists
-        self.volumes = volumes
+        self.locate = locate
     }
 
     // MARK: - Presenting
@@ -176,15 +178,31 @@ public final class QuickOpenPanel: NSObject, NSTextFieldDelegate,
 
     private func update(_ query: String) {
         let typed = QuickOpen.path(from: query, home: home)
-        // REQ-121 — a path from another machine resolves through the mounts, so an
-        // agent's own view of a file opens without translating it by hand.
-        directPath = typed.flatMap { QuickOpen.locate($0, volumes: volumes(), exists: exists) }
         matches = QuickOpen.search(query, in: store.containers)
+        directPath = nil
+        openWhenLocated = false
+        generation += 1
+        isLocating = typed != nil
+        render(query, typed: typed)
 
+        guard let typed else { return }
+        let asked = generation
+        locate(typed) { [weak self] found in
+            guard let self, asked == self.generation, self.panel != nil else { return }
+            self.isLocating = false
+            self.directPath = found
+            self.render(query, typed: typed)
+            if self.openWhenLocated { self.openSelected() }
+        }
+    }
+
+    private func render(_ query: String, typed: URL?) {
         if let directPath {
             hint.stringValue = directPath == typed
                 ? "Return opens \(directPath.path)"
                 : "Found on a mounted drive — \(directPath.path)"
+        } else if isLocating {
+            hint.stringValue = "Looking…"
         } else if typed != nil {
             hint.stringValue = "No file at that path, or on any mounted drive"
         } else if query.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -227,6 +245,8 @@ public final class QuickOpenPanel: NSObject, NSTextFieldDelegate,
 
     @objc private func openSelected() {
         // A real path wins: if the user pasted one, that is unambiguously what they meant.
+        // Return pressed before the path was found: open it the moment it is.
+        if isLocating { openWhenLocated = true; return }
         let chosen: URL?
         if let directPath {
             chosen = directPath

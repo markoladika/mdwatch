@@ -20,7 +20,7 @@ public final class RecentFiles {
         prefs.stringArray(forKey: key) ?? []
     }
 
-    public var urls: [URL] { paths.map { URL(fileURLWithPath: $0) } }
+    public var urls: [URL] { paths.map { URL.file($0) } }
 
     /// Moves a file to the front, or adds it. Opening something you opened before
     /// reorders rather than duplicates.
@@ -43,7 +43,7 @@ public final class RecentFiles {
     /// and the caller already knows which paths are gated or unreachable — a file on a
     /// disconnected drive must NOT be forgotten just because it cannot be reached today.
     public func prune(exists: (URL) -> Bool) {
-        let kept = paths.filter { exists(URL(fileURLWithPath: $0)) }
+        let kept = paths.filter { exists(URL.file($0)) }
         guard kept.count != paths.count else { return }
         prefs.setStringArray(kept, forKey: key)
     }

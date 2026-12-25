@@ -1,14 +1,9 @@
 import Foundation
 
-// REQ-1512 — watch every tracked file, not just the open one, so the sidebar can show
-// which files an agent has changed while you were looking elsewhere.
-
-public protocol MultiWatcherPort {
-    /// Watches all of `urls`, replacing any previous set. `onChange` fires on the main
-    /// queue with the URL that changed.
-    func watchAll(_ urls: [URL], onChange: @escaping (URL) -> Void)
-    func stopAll()
-}
+// REQ-1512, REQ-1513 — what the sidebar shows about each tracked file.
+//
+// Filled by the library monitor's passes; read by the sidebar while drawing. A set lookup,
+// never I/O.
 
 /// Per-file badges shown in the sidebar.
 public enum FileBadge: Equatable {
@@ -38,18 +33,6 @@ public final class FileStatus {
 
     /// Cheap enough to call from a draw callback: a set lookup, never I/O.
     public func isMissing(_ url: URL) -> Bool { missing.contains(url.path) }
-
-    /// REQ-1761 — paths on a network volume, so the sidebar can mark them. Set from the
-    /// same background sweep that computes `missing`; never asked at draw time.
-    private var remote: Set<String> = []
-
-    public func isRemote(_ url: URL) -> Bool { remote.contains(url.path) }
-
-    public func setRemote(_ paths: Set<String>) {
-        guard paths != remote else { return }
-        remote = paths
-        onChange?()
-    }
 
     /// Replaces the whole set. Call from the main thread with the result of a
     /// background sweep. No-ops when nothing changed, so it will not thrash the outline.

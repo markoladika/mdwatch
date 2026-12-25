@@ -36,6 +36,21 @@ if scan Sources/MDPlatform '^import (AppKit|WebKit|Cocoa|SwiftUI)$'; then
   fail=1
 fi
 
+# --- nothing above the platform layer touches the disk itself ---
+# The window froze because files were opened, stat'ed and read on the main thread. All of
+# it now goes through FileSystemPort.run, which cannot run on the main thread.
+if scan Sources/MDUI 'FileManager|fileExists|(Data|String)\(contentsOf:|\.write\(to:' \
+   || scan Sources/MDWatchApp 'FileManager|fileExists|(Data|String)\(contentsOf:|\.write\(to:'; then
+  echo "✗ UI code touches the disk directly — go through FileSystemPort.run."
+  fail=1
+fi
+
+# --- a file URL is never built by asking the disk ---
+if scan Sources 'URL\(fileURLWithPath: [^)]*\)' | grep -v 'isDirectory'; then
+  echo "✗ URL(fileURLWithPath:) without isDirectory stats the path — use URL.file(_:)."
+  fail=1
+fi
+
 if [ "$fail" -eq 0 ]; then
   echo "✓ Module boundaries clean (REQ-702, REQ-704, REQ-707)."
 fi

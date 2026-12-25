@@ -26,6 +26,33 @@ public enum EditorMessage {
     case home(action: String, path: String)
     /// REQ-123 — ⌘S pressed while the editor had focus.
     case saveRequested
+    /// A button on the status strip was pressed.
+    case banner(action: String)
+}
+
+/// The status strip above the document: loading, cannot-read, conflict. Never modal.
+public struct Banner: Equatable {
+    public enum Kind: String { case progress, info, error, conflict }
+    public struct Action: Equatable {
+        public let id: String
+        public let title: String
+        public let primary: Bool
+        public init(_ id: String, _ title: String, primary: Bool = false) {
+            self.id = id; self.title = title; self.primary = primary
+        }
+    }
+    public let kind: Kind
+    public let text: String
+    public var actions: [Action] = []
+    /// What a conflict's "Show Diff" compares the editor's text against.
+    public var theirs: String?
+    public var hideAfterMs: Int?
+
+    public init(_ kind: Kind, _ text: String, actions: [Action] = [],
+                theirs: String? = nil, hideAfterMs: Int? = nil) {
+        self.kind = kind; self.text = text; self.actions = actions
+        self.theirs = theirs; self.hideAfterMs = hideAfterMs
+    }
 }
 
 public final class EditorBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
@@ -37,6 +64,8 @@ public final class EditorBridge: NSObject, WKScriptMessageHandler, WKNavigationD
 
     public let webView: WKWebView
     public var onMessage: ((EditorMessage) -> Void)?
+    /// The web layer's answer to `automationReport(id)`. Used only by the automation door.
+    public var onAutomationReport: (([String: Any]) -> Void)?
 
     private var isReady = false
     private var pending: [String] = []
@@ -86,6 +115,10 @@ public final class EditorBridge: NSObject, WKScriptMessageHandler, WKNavigationD
             onMessage?(.sendToAgentRequested)
         case "saveRequested":
             onMessage?(.saveRequested)
+        case "banner":
+            onMessage?(.banner(action: body["action"] as? String ?? ""))
+        case "automationReport":
+            onAutomationReport?(body)
         case "home":
             // REQ-118 — a click on the home screen.
             onMessage?(.home(action: body["action"] as? String ?? "",
@@ -119,6 +152,27 @@ public final class EditorBridge: NSObject, WKScriptMessageHandler, WKNavigationD
         send("requestSave()")
     }
 
+    /// The bytes are on disk: the editor may now treat that text as saved.
+    public func saveCommitted() { send("saveCommitted()") }
+
+    /// The save wrote nothing: the editor's text is exactly as unsaved as before.
+    public func saveRejected() { send("saveRejected()") }
+
+    /// Shows the status strip, or hides it when `banner` is nil.
+    public func setBanner(_ banner: Banner?) {
+        guard let banner else { send("setBanner(null)"); return }
+        var payload: [String: Any] = [
+            "kind": banner.kind.rawValue,
+            "text": banner.text,
+            "actions": banner.actions.map { ["id": $0.id, "title": $0.title, "primary": $0.primary] },
+        ]
+        if let theirs = banner.theirs { payload["theirs"] = theirs }
+        if let ms = banner.hideAfterMs { payload["hideAfter"] = ms }
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else { return }
+        send("setBanner(\(Self.jsString(json)))")
+    }
+
     /// REQ-1109 — switch between rendered preview and Markdown source.
     /// Dirty state and content are preserved across the switch.
     public func setMode(_ mode: EditorMode) {
@@ -144,6 +198,11 @@ public final class EditorBridge: NSObject, WKScriptMessageHandler, WKNavigationD
     /// REQ-1413 — apply a theme.
     public func setTheme(_ theme: Theme, systemIsDark: Bool) {
         send("setTheme(\(Self.jsString(theme.rawValue)), \(systemIsDark))")
+    }
+
+    /// Runs one of the web layer's automation functions. Used only by the automation door.
+    public func automation(_ function: String, _ argument: String) {
+        send("\(function)(\(Self.jsString(argument)))")
     }
 
     // MARK: - Internals

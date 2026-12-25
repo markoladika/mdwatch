@@ -1,0 +1,59 @@
+import AppKit
+import MDCore
+
+// The right-click menu. Built fresh each time from what is under the pointer.
+
+extension SidebarViewController {
+
+    public func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+
+        switch clickedItem {
+        case let node as ContainerNode:
+            let name = container(for: node)?.name ?? ""
+            add(menu, "Add Files…", #selector(addFilesToClicked))
+            add(menu, "New File…", #selector(newFile(_:)))
+            add(menu, "New Container…", #selector(newContainer))
+            add(menu, "Import Agent Folder…", #selector(importAgentFolder))
+            menu.addItem(.separator())
+            add(menu, "Expand All", #selector(expandAll))
+            add(menu, "Collapse All", #selector(collapseAll))
+            menu.addItem(.separator())
+            add(menu, "Rename \"\(name)\"…", #selector(renameClicked))
+            add(menu, "Remove All Files", #selector(removeAllFilesClicked))
+            menu.addItem(.separator())
+            add(menu, "Delete Container", #selector(deleteClicked))
+            add(menu, "Remove All Containers…", #selector(removeAllContainers))
+
+        case is ActionNode:
+            add(menu, "Add Files…", #selector(addFilesToClicked))
+            add(menu, "New File…", #selector(newFile(_:)))
+
+        case is FileNode:
+            add(menu, "Rename…", #selector(renameClickedFile))
+            add(menu, "Remove from Container", #selector(removeClickedFile))
+            add(menu, "Reveal in Finder", #selector(revealClickedFile))      // REQ-114
+            add(menu, "Copy Path", #selector(copyClickedPath))               // REQ-1617
+            menu.addItem(.separator())
+            add(menu, "Delete File…", #selector(deleteClickedFileFromDisk))  // REQ-117
+
+        default:
+            add(menu, "New File…", #selector(newFile(_:)))
+            add(menu, "New Container", #selector(newContainer))
+            add(menu, "Import Agent Folder…", #selector(importAgentFolder))
+            if !store.containers.isEmpty {
+                menu.addItem(.separator())
+                add(menu, "Expand All", #selector(expandAll))
+                add(menu, "Collapse All", #selector(collapseAll))
+                menu.addItem(.separator())
+                add(menu, "Remove All Containers…", #selector(removeAllContainers))
+            }
+        }
+    }
+
+    private func add(_ menu: NSMenu, _ title: String, _ action: Selector) {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = self
+        menu.addItem(item)
+    }
+}

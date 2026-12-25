@@ -93,7 +93,7 @@ public final class Settings {
     public var notesFolder: URL {
         get {
             if let stored = prefs.string(forKey: Key.notesFolder), !stored.isEmpty {
-                return URL(fileURLWithPath: stored)
+                return URL(fileURLWithPath: stored, isDirectory: true)
             }
             return defaultNotesFolder
         }

@@ -20,7 +20,7 @@ public struct Container: Codable, Equatable, Identifiable {
         self.paths = paths
     }
 
-    public var urls: [URL] { paths.map { URL(fileURLWithPath: $0) } }
+    public var urls: [URL] { paths.map { URL.file($0) } }
 }
 
 public final class ContainerStore {
@@ -194,7 +194,7 @@ public final class ContainerStore {
     // MARK: - Selection (REQ-107)
 
     public var lastSelected: URL? {
-        get { prefs.string(forKey: Key.lastSelected).map { URL(fileURLWithPath: $0) } }
+        get { prefs.string(forKey: Key.lastSelected).map { URL.file($0) } }
         set { prefs.setString(newValue?.path, forKey: Key.lastSelected) }
     }
 }

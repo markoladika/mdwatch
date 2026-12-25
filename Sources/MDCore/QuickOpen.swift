@@ -36,7 +36,7 @@ public enum QuickOpen {
             return home.appendingPathComponent(String(q.dropFirst(2))).standardizedFileURL
         }
         guard q.hasPrefix("/") else { return nil }
-        return URL(fileURLWithPath: q).standardizedFileURL
+        return URL.file(q).standardizedFileURL
     }
 
     /// Finds a file whose path was written on another machine.
