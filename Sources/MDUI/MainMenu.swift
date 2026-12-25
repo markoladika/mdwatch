@@ -15,11 +15,15 @@ public enum MainMenu {
         public let zoomIn: Selector
         public let zoomOut: Selector
         public let zoomReset: Selector
-        public let target: AnyObject
+        public let quickOpen: Selector
+    public let goHome: Selector
+    public let target: AnyObject
 
         public init(addFiles: Selector, save: Selector, newContainer: Selector,
                     toggleSidebar: Selector, settings: Selector, sendToAgent: Selector,
                     zoomIn: Selector, zoomOut: Selector, zoomReset: Selector,
+                    quickOpen: Selector,
+                    goHome: Selector,
                     target: AnyObject) {
             self.sendToAgent = sendToAgent
             self.zoomIn = zoomIn
@@ -30,6 +34,8 @@ public enum MainMenu {
             self.newContainer = newContainer
             self.toggleSidebar = toggleSidebar
             self.settings = settings
+            self.quickOpen = quickOpen
+            self.goHome = goHome
             self.target = target
         }
     }
@@ -60,6 +66,14 @@ public enum MainMenu {
         let newC = NSMenuItem(title: "New Container…", action: actions.newContainer, keyEquivalent: "n")
         newC.target = actions.target
         file.addItem(newC)
+        let home = NSMenuItem(title: "Home", action: actions.goHome, keyEquivalent: "H")
+        home.keyEquivalentModifierMask = [.command, .shift]
+        home.target = actions.target
+        file.addItem(home)
+        let quick = NSMenuItem(title: "Open Quickly…", action: actions.quickOpen, keyEquivalent: "k")
+        quick.target = actions.target
+        file.addItem(quick)
+        file.addItem(.separator())
         let add = NSMenuItem(title: "Add Files…", action: actions.addFiles, keyEquivalent: "o")
         add.target = actions.target
         file.addItem(add)

@@ -34,13 +34,19 @@ public final class Settings {
         static let sidebarVisible = "sidebarVisible"
         static let zoom = "zoom"
         static let fitWidth = "fitWidth"
+        static let notesFolder = "notesFolder"   // REQ-112
     }
 
     private let prefs: PreferencesPort
+    /// REQ-112 — supplied by the host. `MDCore` must not ask the system where home is
+    /// (REQ-704); `check-boundaries.sh` fails the build if it does, which is how the
+    /// first version of this was caught.
+    private let defaultNotesFolder: URL
     public var onChange: (() -> Void)?
 
-    public init(preferences: PreferencesPort) {
+    public init(preferences: PreferencesPort, defaultNotesFolder: URL) {
         self.prefs = preferences
+        self.defaultNotesFolder = defaultNotesFolder
     }
 
     public var theme: Theme {
@@ -79,6 +85,21 @@ public final class Settings {
     }
 
     /// REQ-1118 — panel state persists.
+    /// REQ-112 — where **New File** writes. Defaults to `~/Documents/MDWatch`, created
+    /// on first use; nothing touches disk until a file is actually made.
+    ///
+    /// Stored as a path rather than a security-scoped bookmark: MDWatch is unsandboxed,
+    /// so a path is sufficient and stays readable to a human inspecting the plist.
+    public var notesFolder: URL {
+        get {
+            if let stored = prefs.string(forKey: Key.notesFolder), !stored.isEmpty {
+                return URL(fileURLWithPath: stored)
+            }
+            return defaultNotesFolder
+        }
+        set { prefs.setString(newValue.path, forKey: Key.notesFolder); onChange?() }
+    }
+
     public var sidebarVisible: Bool {
         get { prefs.string(forKey: Key.sidebarVisible) != "hidden" }
         set { prefs.setString(newValue ? "shown" : "hidden", forKey: Key.sidebarVisible) }

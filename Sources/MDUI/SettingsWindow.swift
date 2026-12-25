@@ -56,8 +56,22 @@ public final class SettingsWindowController: NSWindowController {
         widthHint.font = .systemFont(ofSize: 11)
         widthHint.textColor = .secondaryLabelColor
 
+        // REQ-112 — where New File writes.
+        let folderLabel = label("New files")
+        folderPath = label(settings.notesFolder.path)
+        folderPath.font = .systemFont(ofSize: 11)
+        folderPath.textColor = .secondaryLabelColor
+        folderPath.lineBreakMode = .byTruncatingMiddle
+        folderPath.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let choose = NSButton(title: "Choose…", target: self, action: #selector(chooseFolder))
+        choose.translatesAutoresizingMaskIntoConstraints = false
+        choose.bezelStyle = .rounded
+        choose.controlSize = .small
+
         [themeLabel, themePopup, saveLabel, autosave, hint,
-         widthLabel, fitWidth, widthHint].forEach(root.addSubview)
+         widthLabel, fitWidth, widthHint,
+         folderLabel, folderPath, choose].forEach(root.addSubview)
 
         NSLayoutConstraint.activate([
             themeLabel.topAnchor.constraint(equalTo: root.topAnchor, constant: 24),
@@ -89,6 +103,17 @@ public final class SettingsWindowController: NSWindowController {
             widthHint.topAnchor.constraint(equalTo: fitWidth.bottomAnchor, constant: 6),
             widthHint.leadingAnchor.constraint(equalTo: fitWidth.leadingAnchor),
             widthHint.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -24),
+
+            folderLabel.topAnchor.constraint(equalTo: widthHint.bottomAnchor, constant: 22),
+            folderLabel.leadingAnchor.constraint(equalTo: themeLabel.leadingAnchor),
+            folderLabel.widthAnchor.constraint(equalToConstant: 70),
+
+            choose.centerYAnchor.constraint(equalTo: folderLabel.centerYAnchor),
+            choose.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -24),
+
+            folderPath.centerYAnchor.constraint(equalTo: folderLabel.centerYAnchor),
+            folderPath.leadingAnchor.constraint(equalTo: themePopup.leadingAnchor),
+            folderPath.trailingAnchor.constraint(equalTo: choose.leadingAnchor, constant: -10),
         ])
 
         return root
@@ -104,6 +129,24 @@ public final class SettingsWindowController: NSWindowController {
 
     @objc private func themeChanged(_ sender: NSPopUpButton) {
         settings.theme = Theme.allCases[sender.indexOfSelectedItem]
+    }
+
+    private var folderPath: NSTextField!
+
+    /// REQ-112 — the folder is created lazily, when a file is first made. Choosing one
+    /// here writes nothing; it only records where the next note will go.
+    @objc private func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.message = "Where should new Markdown files be created?"
+        panel.prompt = "Use Folder"
+        panel.directoryURL = settings.notesFolder
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        settings.notesFolder = url
+        folderPath.stringValue = url.path
     }
 
     @objc private func autosaveChanged(_ sender: NSButton) {

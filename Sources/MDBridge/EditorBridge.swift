@@ -22,6 +22,10 @@ public enum EditorMessage {
                       changes: String, changedLines: String, changesLocation: String)
     /// REQ-1614 — the selection bubble was clicked.
     case sendToAgentRequested
+    /// REQ-118 — a click on the home screen.
+    case home(action: String, path: String)
+    /// REQ-123 — ⌘S pressed while the editor had focus.
+    case saveRequested
 }
 
 public final class EditorBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
@@ -80,6 +84,12 @@ public final class EditorBridge: NSObject, WKScriptMessageHandler, WKNavigationD
                 changesLocation:   body["changesLocation"] as? String ?? ""))
         case "sendToAgent":
             onMessage?(.sendToAgentRequested)
+        case "saveRequested":
+            onMessage?(.saveRequested)
+        case "home":
+            // REQ-118 — a click on the home screen.
+            onMessage?(.home(action: body["action"] as? String ?? "",
+                             path:   body["path"] as? String ?? ""))
         case "debug":
             FileHandle.standardError.write(
                 ("[web] " + (body["msg"] as? String ?? "") + "\n").data(using: .utf8)!)
@@ -96,6 +106,12 @@ public final class EditorBridge: NSObject, WKScriptMessageHandler, WKNavigationD
 
     public func clear() {
         send("clearDoc()")
+    }
+
+    /// REQ-118 — fill the home screen. The web layer has no filesystem, so everything
+    /// it shows is pushed from here.
+    public func setHome(_ json: String) {
+        send("setHome(\(Self.jsString(json)))")
     }
 
     /// Asks the editor for its text. The answer arrives as `.content`.

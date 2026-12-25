@@ -14,6 +14,17 @@ public struct DialogAdapter: DialogPort {
 
     public init() {}
 
+    /// REQ-1750 — one directory, for importing a folder of agents.
+    public func pickFolder(prompt: String) -> URL? {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.message = prompt
+        panel.prompt = "Import"
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+
     public func pickFiles(allowedExtensions: [String]) -> [URL] {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true

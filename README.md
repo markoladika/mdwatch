@@ -211,19 +211,22 @@ cd web && npm install && npm run build && cd ..
 # 2. Build the app bundle
 ./build.sh
 
-# 3. Run it
-open build/MDWatch.app
-
-# 4. Or install it to /Applications and register it with macOS
+# 3. Install it to /Applications and register it with macOS
 ./scripts/install.sh              # install
 ./scripts/install.sh --default    # install, and claim Markdown files
+
+# 4. Run it
+open /Applications/MDWatch.app
 ```
 
-`install.sh` matters more than it looks. Every copy of the bundle competes to be the
-Markdown handler, and macOS does not prefer `/Applications` — a leftover `build/` directory
-silently wins, and the association then breaks on your next build. The script clears other
-registrations before installing. **Rebuilding does not update `/Applications`; run it again
-after `./build.sh`.**
+`install.sh` matters more than it looks. macOS registers **any** `.app` it finds on disk, so
+a bundle left in `build/` becomes a second MDWatch in *Open With* — and since LaunchServices
+does not prefer `/Applications`, that build copy can win the Markdown handler and then break
+on your next build. Unregistering it does not stick; macOS re-scans and adds it back. So the
+script installs and then **deletes `build/MDWatch.app`**. It is a build artefact; `build.sh`
+recreates it in seconds.
+
+**Rebuilding does not update `/Applications`** — run both, in order.
 
 `build.sh` runs two gates before it compiles:
 

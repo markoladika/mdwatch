@@ -81,18 +81,29 @@ public final class DocumentModel {
         watcher.stop()
         currentURL = url
         isDirty = false
+        lastSyncedContent = nil
 
-        do {
-            let contents = try fs.read(url)
-            lastSyncedContent = contents
-            lastModified = fs.modificationDate(url)
-            lastWriter = .unknown
-            onEvent?(.load(contents))
-            watcher.watch(url) { [weak self] in self?.handleExternalChange() }
-        } catch {
-            lastSyncedContent = nil
-            onEvent?(.clear)
-            onEvent?(.failed("Cannot read file:\n\(url.path)"))
+        // REQ-131 — read off the main thread. A volume that has gone away blocks for the
+        // mount timeout; doing that here used to freeze the window, which is why opening
+        // was gated on a cached "missing" flag. The cache went stale and refused files
+        // that were fine. Reading asynchronously removes the need for any gate.
+        fs.read(url) { [weak self] result in
+            guard let self else { return }
+            // The user may have moved on while a dead mount timed out.
+            guard url == self.currentURL else { return }
+
+            switch result {
+            case .success(let contents):
+                self.lastSyncedContent = contents
+                self.lastModified = self.fs.modificationDate(url)
+                self.lastWriter = .unknown
+                self.onEvent?(.load(contents))
+                self.watcher.watch(url) { [weak self] in self?.handleExternalChange() }
+            case .failure:
+                self.lastSyncedContent = nil
+                self.onEvent?(.clear)
+                self.onEvent?(.failed("Cannot read file:\n\(url.path)"))
+            }
         }
     }
 
@@ -125,23 +136,60 @@ public final class DocumentModel {
 
     /// Begin a save. Nothing is written until `submitContent(_:)` supplies the text.
     /// This is the ONLY path to disk (REQ-103).
+    /// REQ-1741 — the URL this save is FOR.
+    ///
+    /// Saving is a round trip: `save()` asks the web layer for text and the answer
+    /// arrives later. If the document changes in between — which is exactly what the
+    /// "Save?" prompt does before switching files — then writing to `currentURL` writes
+    /// one file's contents into another. Measured: a 52 KB tracker was replaced by an
+    /// 8-byte note. The destination is therefore captured when the save is REQUESTED.
+    private var savingURL: URL?
+
     public func save() {
-        guard currentURL != nil else { return }
+        guard let url = currentURL else { return }
+        savingURL = url
         onEvent?(.requestContent)
     }
 
     /// The editor's answer to `.requestContent`. Writes atomically.
     public func submitContent(_ markdown: String) {
-        guard let url = currentURL else { return }
-        do {
-            try fs.writeAtomically(markdown, to: url)
-            lastSyncedContent = markdown   // REQ-203 — so the watcher ignores our own write
+        // Write to the file the save was requested for, never to whatever happens to be
+        // open by the time the answer arrives.
+        guard let url = savingURL ?? currentURL else { return }
+        let wasForCurrentDocument = (url == currentURL)
+        savingURL = nil
+        // REQ-125 — record what we are ABOUT to write, before writing it.
+        //
+        // The write is asynchronous (REQ-124), and the watcher fires the moment the
+        // bytes land — which on a network volume is well before the completion runs.
+        // If `lastSyncedContent` is still the old text at that moment, the app sees its
+        // own save as someone else's change and announces "Unsaved changes were
+        // discarded". Setting it first closes that window. Restored on failure so a
+        // failed save cannot leave the model believing something reached disk.
+        let previousSynced = lastSyncedContent
+        let previousDirty = isDirty
+        if wasForCurrentDocument {
+            lastSyncedContent = markdown        // REQ-203
             isDirty = false
-            lastModified = fs.modificationDate(url) ?? Date()
-            lastWriter = .you                                   // REQ-1621
-            onEvent?(.saved)
-        } catch {
-            onEvent?(.failed("Save failed:\n\(error.localizedDescription)"))
+        }
+
+        fs.writeAtomically(markdown, to: url) { [weak self] failure in
+            guard let self else { return }
+            if let failure {
+                if wasForCurrentDocument, url == self.currentURL {
+                    self.lastSyncedContent = previousSynced
+                    self.isDirty = previousDirty
+                }
+                self.onEvent?(.failed("Save failed:\n\(failure.localizedDescription)"))
+                return
+            }
+            // Only touch open-document state when the save was for the document that is
+            // still open. Otherwise this is a farewell save for a file we have left.
+            if wasForCurrentDocument, url == self.currentURL {
+                self.lastModified = self.fs.modificationDate(url) ?? Date()
+                self.lastWriter = .you                              // REQ-1621
+            }
+            self.onEvent?(.saved)
         }
     }
 

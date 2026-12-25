@@ -7,6 +7,10 @@ import MDCore
 
 public protocol ToolbarActions: AnyObject {
     func toggleSidebar()
+    /// REQ-128 — close the document and show the home screen.
+    func goHome()
+    /// REQ-1770 — collapse every container, or expand them all.
+    func toggleAllContainers()
     func setEditorMode(_ mode: EditorMode)
     func zoomIn()
     func zoomOut()
@@ -14,6 +18,8 @@ public protocol ToolbarActions: AnyObject {
     /// REQ-1518 — flip light <-> dark from the toolbar.
     func toggleTheme()
     func openSettings()
+    /// REQ-120 — what the sidebar marks mean.
+    func showLegend()
 }
 
 public final class MainToolbar: NSObject, NSToolbarDelegate {
@@ -26,9 +32,21 @@ public final class MainToolbar: NSObject, NSToolbarDelegate {
             : NSColor(srgbRed: 0.357, green: 0.294, blue: 0.769, alpha: 1)   // #5B4BC4
     }
 
+    /// REQ-1722b — the wash behind an agent-changed row. DESIGN.md §2: Lilac wash in
+    /// light, a dark lilac that stays under the text in dark. Deliberately faint — it
+    /// marks a row without competing with selection.
+    public static let brandWash = NSColor(name: "mdwBrandWash") { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(srgbRed: 0.149, green: 0.137, blue: 0.220, alpha: 1)   // #262338
+            : NSColor(srgbRed: 0.937, green: 0.922, blue: 0.980, alpha: 1)   // #EFEBFA
+    }
+
     private enum ID {
         static let title    = NSToolbarItem.Identifier("mdw.title")
         static let sidebar  = NSToolbarItem.Identifier("mdw.sidebar")
+        static let collapse = NSToolbarItem.Identifier("mdw.collapse")
+        static let home     = NSToolbarItem.Identifier("mdw.home")
+        static let legend   = NSToolbarItem.Identifier("mdw.legend")
         static let mode     = NSToolbarItem.Identifier("mdw.mode")
         static let theme    = NSToolbarItem.Identifier("mdw.theme")
         static let zoom     = NSToolbarItem.Identifier("mdw.zoom")
@@ -41,6 +59,40 @@ public final class MainToolbar: NSObject, NSToolbarDelegate {
     private var zoomLabel: NSTextField?
     private var themeItem: NSToolbarItem?
     private var titleLabel: NSTextField?
+
+    // MARK: - REQ-126 — save status
+
+    public enum SaveStatus: Equatable { case idle, saving, saved, failed }
+
+    private var saveStatus: SaveStatus = .idle
+    private var clearStatusWork: DispatchWorkItem?
+    private var lastTitle: (document: String?, detail: String?, isDirty: Bool) = (nil, nil, false)
+
+    /// Green ✓ Saved for five seconds, then back to the ordinary title.
+    ///
+    /// In the title rather than a toast: a toast covers the document and demands to be
+    /// read, and "your save worked" is not worth interrupting for. Beside the file name
+    /// it answers the question exactly where the question is asked.
+    public func reflectSaveStatus(_ status: SaveStatus) {
+        clearStatusWork?.cancel()
+        saveStatus = status
+        redrawTitle()
+
+        guard status == .saved || status == .failed else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.saveStatus == status else { return }
+            self.saveStatus = .idle
+            self.redrawTitle()
+        }
+        clearStatusWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: work)
+    }
+
+    private func redrawTitle() {
+        reflectTitle(document: lastTitle.document,
+                     detail: lastTitle.detail,
+                     isDirty: lastTitle.isDirty)
+    }
 
     public init(actions: ToolbarActions, initialMode: EditorMode) {
         self.actions = actions
@@ -76,6 +128,7 @@ public final class MainToolbar: NSObject, NSToolbarDelegate {
     /// REQ-1625 — "MDWatch" in the brand colour, the document details after it in the
     /// system colour so the name still reads as the important part.
     public func reflectTitle(document: String?, detail: String?, isDirty: Bool) {
+        lastTitle = (document, detail, isDirty)
         let line = NSMutableAttributedString(
             string: "MDWatch",
             attributes: [.font: NSFont.systemFont(ofSize: 13, weight: .semibold),
@@ -99,14 +152,37 @@ public final class MainToolbar: NSObject, NSToolbarDelegate {
                 attributes: [.font: NSFont.systemFont(ofSize: 13, weight: .bold),
                              .foregroundColor: Self.brand]))
         }
+        // REQ-126 — the save indicator sits after everything else, so it never shifts
+        // the file name as it appears and disappears.
+        switch saveStatus {
+        case .idle:
+            break
+        case .saving:
+            line.append(NSAttributedString(
+                string: "   Saving…",
+                attributes: [.font: NSFont.systemFont(ofSize: 11),
+                             .foregroundColor: NSColor.secondaryLabelColor]))
+        case .saved:
+            line.append(NSAttributedString(
+                string: "   ✓ Saved",
+                attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .medium),
+                             .foregroundColor: NSColor.systemGreen]))
+        case .failed:
+            line.append(NSAttributedString(
+                string: "   Save failed",
+                attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .medium),
+                             .foregroundColor: NSColor.systemRed]))
+        }
         titleLabel?.attributedStringValue = line
     }
 
     // MARK: - NSToolbarDelegate
 
     public func toolbarDefaultItemIdentifiers(_ t: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [ID.sidebar, ID.title, .flexibleSpace, ID.mode, .flexibleSpace,
-         ID.zoom, ID.theme, ID.settings]
+        // REQ-120 — the legend sits last, hard right: it is reference, not a control
+        // you reach for while working, so it must not sit between two that you do.
+        [ID.sidebar, ID.collapse, ID.home, ID.title, .flexibleSpace, ID.mode, .flexibleSpace,
+         ID.zoom, ID.theme, ID.settings, ID.legend]
     }
 
     public func toolbarAllowedItemIdentifiers(_ t: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -129,6 +205,38 @@ public final class MainToolbar: NSObject, NSToolbarDelegate {
             item.label = "Title"
             item.view = label
             item.visibilityPriority = .low     // yields before the controls do
+            return item
+
+        case ID.legend:
+            let item = NSToolbarItem(itemIdentifier: id)
+            item.label = "Legend"
+            item.toolTip = "What the marks in the sidebar mean"
+            item.image = NSImage(systemSymbolName: "info.circle",
+                                 accessibilityDescription: "What the marks mean")
+            item.target = self
+            item.action = #selector(legendTapped)
+            return item
+
+        case ID.home:
+            let item = NSToolbarItem(itemIdentifier: id)
+            item.label = "Home"
+            item.toolTip = "Close the document and show the home screen (⇧⌘H)"
+            item.image = NSImage(systemSymbolName: "house",
+                                 accessibilityDescription: "Home")
+            item.target = self
+            item.action = #selector(homeTapped)
+            return item
+
+        case ID.collapse:
+            // REQ-1770 — one control, because "collapse everything" and "expand
+            // everything" are the same intention seen from two states.
+            let item = NSToolbarItem(itemIdentifier: id)
+            item.label = "Collapse"
+            item.toolTip = "Collapse or expand all containers"
+            item.image = NSImage(systemSymbolName: "chevron.up.chevron.down",
+                                 accessibilityDescription: "Collapse or expand all containers")
+            item.target = self
+            item.action = #selector(collapseTapped)
             return item
 
         case ID.sidebar:
@@ -212,6 +320,9 @@ public final class MainToolbar: NSObject, NSToolbarDelegate {
     // MARK: - Actions
 
     @objc private func sidebarTapped()  { actions?.toggleSidebar() }
+    @objc private func collapseTapped() { actions?.toggleAllContainers() }
+    @objc private func homeTapped()     { actions?.goHome() }
+    @objc private func legendTapped()   { actions?.showLegend() }
     @objc private func settingsTapped() { actions?.openSettings() }
 
     @objc private func themeTapped()     { actions?.toggleTheme() }

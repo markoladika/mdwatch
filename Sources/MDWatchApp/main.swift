@@ -16,17 +16,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return p
     }()
     private let dialogs = DialogAdapter()
+    private let fileSystem = FileSystemAdapter()
     private let document = DocumentModel(fileSystem: FileSystemAdapter(),
                                          watcher: FileWatcherAdapter())
-    private lazy var settings = Settings(preferences: prefs)
+    private lazy var settings = Settings(
+        preferences: prefs,
+        defaultNotesFolder: FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Documents/MDWatch", isDirectory: true))
     private lazy var store = ContainerStore(preferences: prefs)
+    private lazy var volumes = VolumeReconnect(preferences: prefs)   // REQ-1760
+    private lazy var recents = RecentFiles(preferences: prefs)       // REQ-118
+    private lazy var quickOpen: QuickOpenPanel = {                    // REQ-119
+        let p = QuickOpenPanel(store: store,
+                               home: FileManager.default.homeDirectoryForCurrentUser,
+                               exists: { FileManager.default.fileExists(atPath: $0.path) },
+                               volumes: {
+                                   // REQ-121 — every mounted volume is a candidate home
+                                   // for a path written on another machine.
+                                   (try? FileManager.default.contentsOfDirectory(
+                                       at: URL(fileURLWithPath: "/Volumes"),
+                                       includingPropertiesForKeys: nil,
+                                       options: [.skipsHiddenFiles])) ?? []
+                               })
+        p.onOpen = { [weak self] url in self?.openFromAnywhere(url) }
+        return p
+    }()
     private lazy var bridge = EditorBridge(resourceURL: Bundle.main.resourceURL!)
     private lazy var editor = EditorViewController(bridge: bridge, document: document)
     private let agentPort: AgentPort = ClipboardAdapter()
     private var composeSheet: ComposeSheetController?
     private let status = FileStatus()
     private let libraryWatcher = MultiFileWatcherAdapter()
-    private lazy var sidebar = SidebarViewController(store: store, dialogs: dialogs, status: status)
+    private lazy var sidebar = SidebarViewController(store: store, dialogs: dialogs, status: status,
+                                                    fileSystem: fileSystem, settings: settings)
     private lazy var toolbar = MainToolbar(actions: self, initialMode: settings.editorMode)
     private lazy var settingsWindow = SettingsWindowController(settings: settings)
 
@@ -85,11 +107,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self, let open = self.document.currentURL else { return }
             let stillListed = self.store.containers.contains { $0.paths.contains(open.path) }
             if !stillListed { self.document.close(); self.previousSelection = nil }
+            if self.document.currentURL == nil { self.refreshHome() }   // REQ-118
             self.startWatchingLibrary()
         }
         editor.onAgentContext = { [weak self] payload in self?.presentCompose(payload) }
         editor.onSendRequested = { [weak self] in self?.sendToAgent() }   // REQ-1614
-        startWatchingLibrary()
+        editor.onSaveRequested = { [weak self] in self?.document.save() } // REQ-123
+        editor.onHomeAction = { [weak self] action, path in                // REQ-118
+            self?.handleHome(action, path)
+        }
+        reconnectVolumesThenStart()          // REQ-1760
+        refreshHome()                        // REQ-118
         settings.onChange = { [weak self] in self?.applySettings() }
 
         split = NSSplitViewController()
@@ -129,6 +157,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                               zoomIn: #selector(zoomInAction),
                                               zoomOut: #selector(zoomOutAction),
                                               zoomReset: #selector(zoomResetAction),
+                                              quickOpen: #selector(showQuickOpen),
+                                              goHome: #selector(goHome),
                                               target: self))
         appearanceObserver = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
             guard let self, self.settings.theme == .system else { return }
@@ -156,8 +186,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // REQ-1513 — watch every tracked file so changes are visible even when the file
     // is not the one on screen.
+    /// REQ-1760 — bring back any network volume the library needs before deciding
+    /// which files are missing, so a reconnect is not reported as a pile of red rows.
+    private func reconnectVolumesThenStart() {
+        let tracked = store.containers.flatMap(\.urls)
+        let missing = volumes.missingVolumes(for: tracked)
+        guard !missing.isEmpty else {
+            volumes.remember(tracked)
+            startWatchingLibrary()
+            return
+        }
+        // Off the main thread: mounting a dead host blocks for the network timeout.
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self else { return }
+            let restored = missing.filter { attempt in
+                self.volumes.reconnect(attempt) { url in
+                    NSWorkspace.shared.open(url)
+                }
+            }
+            DispatchQueue.main.async {
+                self.volumes.remember(tracked)
+                self.sidebar.reload()
+                self.startWatchingLibrary()
+                let failed = missing.count - restored.count
+                if failed > 0 {
+                    self.dialogs.presentError("""
+                        Could not reconnect \(failed == 1 ? "a drive" : "\(failed) drives") \
+                        your files live on. Their rows are marked; they will reconnect \
+                        when the drive is back.
+                        """)
+                }
+            }
+        }
+    }
+
     private func startWatchingLibrary() {
+        // REQ-1780 — watching opens a file descriptor on every tracked file, which is a
+        // programmatic access and raises a TCC prompt for anything in Documents,
+        // Downloads or Desktop. Skip those: the open document is watched separately
+        // (REQ-201) and was granted when the user opened it, so the only thing lost is
+        // the ↻ badge on a gated file the user is not currently looking at.
+        let home = FileManager.default.homeDirectoryForCurrentUser
         let urls = store.containers.flatMap(\.urls)
+            .filter { !ProtectedFolders.isGated($0, home: home) }
         libraryWatcher.watchAll(urls) { [weak self] url in
             guard let self else { return }
             // The open document reloads itself (REQ-204); badge the others.
@@ -213,9 +284,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             document.save()                                  // REQ-911
         case .dirtyChanged(let isDirty):
             status.setDirty(document.currentURL, isDirty: isDirty)   // REQ-1512
-        case .requestContent, .saved:
-            break
+        case .requestContent:
+            toolbar.reflectSaveStatus(.saving)      // REQ-126
+            // REQ-1740 — the save round trip. `document.save()` only ASKS; the text
+            // lives in the web layer, so the request has to be forwarded or nothing
+            // is ever written. This line was missing from 0.1.0, which meant neither
+            // Cmd-S nor autosave reached disk.
+            editor.requestContent()
+        case .saved:
+            toolbar.reflectSaveStatus(.saved)       // REQ-126
         case .failed(let message):
+            toolbar.reflectSaveStatus(.failed)      // REQ-126
             dialogs.presentError(message)
         }
         updateTitle()
@@ -223,7 +302,93 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - Navigation, guarded by REQ-110
 
+    // MARK: - REQ-119 — quick open
+
+    @objc func showQuickOpen() { quickOpen.present(over: window) }
+
+    /// Opens a file whether or not it is already tracked. An untracked one is added
+    /// first: a container is a list of paths, and a document open but absent from every
+    /// container is a state the sidebar cannot represent (REQ-1622).
+    private func openFromAnywhere(_ url: URL) {
+        if !store.containers.contains(where: { $0.paths.contains(url.path) }) {
+            let target = store.containers.first?.id ?? store.createContainer(named: "Opened").id
+            _ = store.add([url], to: target)
+            sidebar.reload()
+        }
+        sidebar.select(url)
+        selectDocument(url)
+    }
+
+    // MARK: - REQ-118 — home screen
+
+    private func handleHome(_ action: String, _ path: String) {
+        switch action {
+        case "open":
+            let url = URL(fileURLWithPath: path)
+            guard FileManager.default.fileExists(atPath: path) else {
+                recents.forget(url)
+                refreshHome()
+                dialogs.presentError("That file is no longer there:\n\(path)")
+                return
+            }
+            // Track it if it is not already, so the sidebar and the document agree.
+            if !store.containers.contains(where: { $0.paths.contains(path) }) {
+                let target = store.containers.first?.id ?? store.createContainer(named: "Recent").id
+                _ = store.add([url], to: target)
+                sidebar.reload()
+            }
+            sidebar.select(url)
+            selectDocument(url)
+        case "addFiles":     _ = sidebar.addFiles()
+        case "createFile":   sidebar.newFile(nil)
+        case "newContainer": sidebar.newContainer()
+        case "importAgents": sidebar.importAgentFolder()
+        case "quickOpen":    showQuickOpen()                       // REQ-119
+        default:             break
+        }
+    }
+
+    /// Pushes the home screen its contents. Called whenever no document is open.
+    private func refreshHome() {
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser
+
+        // A file on a disconnected drive must NOT be pruned — it comes back with the
+        // drive. Only forget paths that are genuinely reachable-and-absent (REQ-1780
+        // keeps gated folders out of this, since probing them prompts).
+        recents.prune { url in
+            if ProtectedFolders.isGated(url, home: home) { return true }
+            if let root = VolumePath.root(for: url), !fm.fileExists(atPath: root) { return true }
+            return fm.fileExists(atPath: url.path)
+        }
+
+        func entry(_ url: URL) -> [String: String] {
+            let container = store.containers.first { $0.paths.contains(url.path) }
+            return ["path": url.path,
+                    "name": url.lastPathComponent,
+                    "where": container?.name ?? url.deletingLastPathComponent().lastPathComponent]
+        }
+
+        // REQ-1513 — files an agent touched while they were not the open document.
+        let changed = store.containers.flatMap(\.urls)
+            .filter { status.badge(for: $0) == .refreshed }
+        let payload: [String: Any] = [
+            "recent":  recents.urls.map(entry),
+            "changed": changed.map(entry),
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+              let json = String(data: data, encoding: .utf8) else { return }
+        editor.setHome(json)
+    }
+
     private func selectDocument(_ url: URL?) {
+        // REQ-130 — opening what is already open is a no-op.
+        //
+        // Several paths both set the sidebar selection AND call this: selecting a row
+        // emits `onSelect`, which lands here, and the caller then calls it directly too.
+        // Without this guard the document opens twice — and when it is dirty, the
+        // unsaved-changes prompt appears twice, which reads as a hang.
+        if let url, url == document.currentURL { return }
         guard confirmDiscard(for: .switchDocument) else {
             sidebar.reselect(previousSelection)
             return
@@ -231,34 +396,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         previousSelection = url
         if let url {
             status.clearRefreshed(url)      // opening it IS the acknowledgement (REQ-1513)
-            // REQ-1720 — never attempt a read the sidebar already knows will fail.
-            // String(contentsOf:) blocks for the mount timeout when the volume is gone,
-            // and that block is on the main thread.
-            if status.isMissing(url) {
-                document.close()
-                showUnavailable(url)
-            } else {
-                document.open(url)
-            }
+            recents.record(url)             // REQ-118
+            // REQ-131 — always attempt the open. The missing-file cache marks rows in
+            // the sidebar; it must NEVER decide whether a file can be opened. One stale
+            // sweep during a slow reconnect used to make a perfectly good file
+            // unopenable until the app was restarted. The read is asynchronous now, so
+            // a genuinely dead volume costs a timeout rather than a frozen window.
+            document.open(url)
         } else {
             document.close()
+            refreshHome()                   // REQ-118
         }
         startWatchingLibrary()              // containers may have changed
-    }
-
-    /// REQ-1720 — the file is tracked but unreachable. Say so without touching the disk,
-    /// and leave the rest of the app usable: the row can still be removed, and other
-    /// files still open. Previously the read blocked the main thread instead.
-    private func showUnavailable(_ url: URL) {
-        dialogs.presentError(
-            """
-            Cannot read this file:
-            \(url.path)
-
-            The file was moved or deleted, or the drive it lives on is not connected. \
-            Right-click it in the sidebar to remove it from the list — that never \
-            deletes anything from disk.
-            """)
     }
 
     private func confirmDiscard(for intent: DiscardIntent) -> Bool {
@@ -318,6 +467,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func addFiles()            { sidebar.addFiles() }
     @objc func saveDocument()        { document.save() }
+    func toggleAllContainers()       { sidebar.toggleAllContainers() }   // REQ-1770
+    func showLegend()                { LegendPanel.show(over: window) }  // REQ-120
+
+    /// REQ-128 — back to the home screen.
+    ///
+    /// Routed through `selectDocument(nil)` so the unsaved-changes guard (REQ-110) runs
+    /// exactly as it does when switching files. Going home must not be a way to lose work.
+    @objc func goHome() {
+        selectDocument(nil)
+        sidebar.clearSelection()
+    }
     @objc func newContainer()        { sidebar.newContainer() }
     @objc func toggleSidebarAction() { toggleSidebar() }
     @objc func openSettingsAction()  { openSettings() }

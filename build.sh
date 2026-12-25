@@ -64,15 +64,18 @@ cat > "$APP/Contents/Info.plist" <<PLIST
       <key>CFBundleTypeRole</key><string>Viewer</string>
       <key>LSHandlerRank</key><string>Alternate</string>
       <key>CFBundleTypeIconFile</key><string>MarkdownDoc</string>
+      <!-- Markdown UTIs only. public.plain-text is a supertype covering .txt,
+           .log, source files and most config — claiming it attaches MarkdownDoc
+           to nearly every text file on the disk, and every one of those becomes
+           an icon lookup. Same reason .txt is not in the extension list. -->
       <key>LSItemContentTypes</key>
       <array>
         <string>net.daringfireball.markdown</string>
-        <string>public.plain-text</string>
       </array>
       <key>CFBundleTypeExtensions</key>
       <array>
         <string>md</string><string>markdown</string><string>mdown</string>
-        <string>mkd</string><string>txt</string>
+        <string>mkd</string>
       </array>
     </dict>
   </array>
@@ -107,5 +110,12 @@ PLIST
 
 echo "==> Ad-hoc signing…"
 codesign --force --deep --sign - "$APP" 2>/dev/null || echo "   (codesign skipped)"
+
+# macOS registers any .app it finds, so every build adds a second MDWatch to
+# Open With and to the Markdown handler list — and LaunchServices does not prefer
+# /Applications, so the build directory can silently win. Withdraw it immediately;
+# scripts/install.sh is the only thing that should register a copy.
+LSREG=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+[ -x "$LSREG" ] && "$LSREG" -u "$APP" 2>/dev/null || true
 
 echo "==> Done: $APP  (v$VERSION)"

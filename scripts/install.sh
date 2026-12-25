@@ -62,5 +62,12 @@ SWIFT
   rm -rf "$TMP"
 fi
 
+# Unregistering the build copy does not stick: macOS re-scans the directory and adds
+# it back, so a second MDWatch keeps appearing in Open With and can win the Markdown
+# handler race. The only reliable fix is for the bundle not to be there. It is a build
+# artefact — ./build.sh recreates it in seconds.
+rm -rf "$SRC"
+echo "    Removed $SRC — a second bundle on disk is a second app to macOS."
+
 echo "==> Done. $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$DEST/Contents/Info.plist") installed."
-echo "    Rebuilding does NOT update $DEST — run this again after ./build.sh."
+echo "    Run ./build.sh && ./scripts/install.sh to update it."

@@ -8,7 +8,9 @@ final class FakePreferences: PreferencesPort {
     var strings: [String: String?] = [:]
 
     func stringArray(forKey key: String) -> [String]? { arrays[key] }
-    func setStringArray(_ value: [String], forKey key: String) { arrays[key] = value }
+    /// Counts writes, so a test can assert that a no-op really wrote nothing.
+    var writes = 0
+    func setStringArray(_ value: [String], forKey key: String) { arrays[key] = value; writes += 1 }
     func string(forKey key: String) -> String? { strings[key] ?? nil }
     func setString(_ value: String?, forKey key: String) { strings[key] = value }
 }
@@ -113,7 +115,7 @@ final class SettingsTests: XCTestCase {
 
     // REQ-103 / §10.3 G4 — manual save is the default and the differentiator.
     func testDefaultsAreManualSaveSystemThemePreviewMode() {
-        let settings = Settings(preferences: FakePreferences())
+        let settings = Settings(preferences: FakePreferences(), defaultNotesFolder: URL(fileURLWithPath: "/tmp/notes"))
         XCTAssertFalse(settings.autosaveEnabled)
         XCTAssertEqual(settings.theme, .system)
         XCTAssertEqual(settings.editorMode, .preview)
@@ -122,7 +124,7 @@ final class SettingsTests: XCTestCase {
 
     func testSettingsPersistAndNotify() {
         let prefs = FakePreferences()
-        let settings = Settings(preferences: prefs)
+        let settings = Settings(preferences: prefs, defaultNotesFolder: URL(fileURLWithPath: "/tmp/notes"))
         var notified = 0
         settings.onChange = { notified += 1 }
 
@@ -131,7 +133,7 @@ final class SettingsTests: XCTestCase {
         settings.editorMode = .markdown
 
         XCTAssertEqual(notified, 3)
-        let reloaded = Settings(preferences: prefs)
+        let reloaded = Settings(preferences: prefs, defaultNotesFolder: URL(fileURLWithPath: "/tmp/notes"))
         XCTAssertEqual(reloaded.theme, .dark)
         XCTAssertTrue(reloaded.autosaveEnabled)
         XCTAssertEqual(reloaded.editorMode, .markdown)
@@ -139,8 +141,8 @@ final class SettingsTests: XCTestCase {
 
     func testSidebarVisibilityPersists() {
         let prefs = FakePreferences()
-        Settings(preferences: prefs).sidebarVisible = false
-        XCTAssertFalse(Settings(preferences: prefs).sidebarVisible)
+        Settings(preferences: prefs, defaultNotesFolder: URL(fileURLWithPath: "/tmp/notes")).sidebarVisible = false
+        XCTAssertFalse(Settings(preferences: prefs, defaultNotesFolder: URL(fileURLWithPath: "/tmp/notes")).sidebarVisible)
     }
 }
 

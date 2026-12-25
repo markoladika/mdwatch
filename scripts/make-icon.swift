@@ -74,10 +74,27 @@ func icon(size: Int) -> NSImage {
     return image
 }
 
+/// Renders at an EXACT pixel size.
+///
+/// `rep.size` sets the *point* size; going via `tiffRepresentation` keeps whatever pixel
+/// dimensions the drawing context had, which on a Retina Mac is 2x. Every file came out
+/// double — `icon_16x16.png` at 32x32 — and `iconutil` silently DROPS entries whose
+/// dimensions do not match their name. The icns shipped without 16, 128 and their @2x
+/// variants, so macOS scaled from a neighbour and the icon looked soft in alerts, which
+/// render at exactly 128px. Draw into a bitmap of known pixel size instead.
 func png(_ image: NSImage, _ size: Int) -> Data? {
-    guard let tiff = image.tiffRepresentation,
-          let rep = NSBitmapImageRep(data: tiff) else { return nil }
+    guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return nil }
     rep.size = NSSize(width: size, height: size)
+
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+    image.draw(in: NSRect(x: 0, y: 0, width: size, height: size),
+               from: .zero, operation: .copy, fraction: 1)
+    NSGraphicsContext.restoreGraphicsState()
+
     return rep.representation(using: .png, properties: [:])
 }
 
@@ -98,7 +115,17 @@ let variants: [(String, Int)] = [
 
 for (name, size) in variants {
     guard let data = png(icon(size: size), size) else { continue }
-    try! data.write(to: iconset.appendingPathComponent("\(name).png"))
+    let url = iconset.appendingPathComponent("\(name).png")
+    try! data.write(to: url)
+
+    // iconutil drops mismatched entries WITHOUT complaining, so verify here or the
+    // failure only shows up later as a soft-looking icon.
+    if let check = NSImage(contentsOf: url)?.representations.first,
+       check.pixelsWide != size || check.pixelsHigh != size {
+        FileHandle.standardError.write(Data(
+            "\(name): expected \(size)x\(size), got \(check.pixelsWide)x\(check.pixelsHigh)\n".utf8))
+        exit(1)
+    }
 }
 
 let out = root.appendingPathComponent("Resources/AppIcon.icns")

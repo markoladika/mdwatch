@@ -39,6 +39,18 @@ public final class FileStatus {
     /// Cheap enough to call from a draw callback: a set lookup, never I/O.
     public func isMissing(_ url: URL) -> Bool { missing.contains(url.path) }
 
+    /// REQ-1761 — paths on a network volume, so the sidebar can mark them. Set from the
+    /// same background sweep that computes `missing`; never asked at draw time.
+    private var remote: Set<String> = []
+
+    public func isRemote(_ url: URL) -> Bool { remote.contains(url.path) }
+
+    public func setRemote(_ paths: Set<String>) {
+        guard paths != remote else { return }
+        remote = paths
+        onChange?()
+    }
+
     /// Replaces the whole set. Call from the main thread with the result of a
     /// background sweep. No-ops when nothing changed, so it will not thrash the outline.
     public func setMissing(_ paths: Set<String>) {

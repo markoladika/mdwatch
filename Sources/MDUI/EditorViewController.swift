@@ -17,6 +17,10 @@ public final class EditorViewController: NSViewController {
     public var onAgentContext: ((AgentPayload) -> Void)?
     /// REQ-1614 — the user clicked the selection bubble.
     public var onSendRequested: (() -> Void)?
+    /// REQ-123 — ⌘S arrived in the web layer, which is the only place it arrives.
+    public var onSaveRequested: (() -> Void)?
+    /// REQ-118 — a click on the home screen: an action name, and a path for `open`.
+    public var onHomeAction: ((String, String) -> Void)?
 
     public init(bridge: EditorBridge, document: DocumentModel) {
         self.bridge = bridge
@@ -44,6 +48,10 @@ public final class EditorViewController: NSViewController {
                 self.onAgentContext?(payload)
             case .sendToAgentRequested:
                 self.onSendRequested?()
+            case .home(let action, let path):
+                self.onHomeAction?(action, path)
+            case .saveRequested:
+                self.onSaveRequested?()
             }
         }
     }
@@ -59,5 +67,9 @@ public final class EditorViewController: NSViewController {
 
     public func load(_ markdown: String) { bridge.load(markdown) }
     public func clear()                  { bridge.clear() }
+    /// REQ-1740 — ask the web layer for its text. The answer arrives as `.content`
+    /// and only then does anything reach disk.
+    public func requestContent()         { bridge.requestContent() }
+    public func setHome(_ json: String)  { bridge.setHome(json) }
     public func requestAgentContext()    { bridge.requestAgentContext() }
 }

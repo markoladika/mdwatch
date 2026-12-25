@@ -140,6 +140,19 @@ public final class ContainerStore {
         persist()
     }
 
+    /// REQ-116 — point a container at a file's new path after a rename.
+    ///
+    /// Call order matters: move the file on disk FIRST, then this. A store updated
+    /// before a failed move points at something that does not exist, which is a worse
+    /// state than not having renamed at all.
+    public func replacePath(_ old: URL, with new: URL, in id: UUID) {
+        guard let i = index(of: id),
+              let slot = containers[i].paths.firstIndex(of: old.path) else { return }
+        containers[i].paths[slot] = new.path
+        if lastSelected?.path == old.path { lastSelected = new }
+        persist()
+    }
+
     public func container(_ id: UUID) -> Container? {
         index(of: id).map { containers[$0] }
     }

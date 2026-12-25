@@ -63,11 +63,59 @@
   ::selection { background: var(--accent-line); color: var(--text-primary); }
   #app { height: 100vh; }
 
+  /* REQ-118 — home screen. Shown whenever no document is open. */
   #placeholder {
-    display:flex; align-items:center; justify-content:center; height:100vh;
-    color: var(--text-muted);
-    font: 13px -apple-system, system-ui, sans-serif;
-    background: var(--surface);
+    display:flex; align-items:flex-start; justify-content:center; height:100vh;
+    overflow-y:auto; background: var(--surface);
+    font: 13px -apple-system, system-ui, sans-serif; color: var(--text-primary);
+  }
+  #home { width:100%; max-width:560px; padding:56px 32px 40px; }
+  #home .brand { display:flex; align-items:center; gap:15px; margin-bottom:32px; }
+  /* drop-shadow, not box-shadow: box-shadow follows the SVG's bounding box and
+     draws a square edge around artwork that is inset by 6%. */
+  #home .mark { width:64px; height:64px; flex:none; display:block;
+                filter: drop-shadow(0 2px 6px rgb(0 0 0 / .22)); }
+  #home h1 { font-size:23px; font-weight:600; letter-spacing:-.02em; margin:0 0 3px; }
+  #home .sub { color: var(--text-muted); font-size:13px; margin:0; }
+  #home h2 {
+    font-size:11px; font-weight:600; letter-spacing:.06em; text-transform:uppercase;
+    color: var(--text-muted); margin:0 0 8px;
+  }
+  #home section { margin-bottom:26px; }
+  #home ul { list-style:none; margin:0; padding:0; }
+  #home li { margin:0; }
+  #home .row {
+    display:flex; align-items:baseline; gap:10px; width:100%;
+    padding:7px 10px; border:0; border-radius:6px; background:transparent;
+    font: inherit; color: var(--text-primary); text-align:left; cursor:default;
+  }
+  #home .row:hover { background: var(--surface-sunken); }
+  #home .row .name { flex:0 1 auto; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #home .row .where {
+    flex:1 1 auto; color: var(--text-muted); font-size:11px;
+    overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+  }
+  #home .row .tag { flex:none; color: var(--accent-deep); font-size:11px; font-weight:600; }
+  #home .actions { display:flex; gap:8px; flex-wrap:wrap; }
+  #home .actions button {
+    font: inherit; padding:6px 12px; border-radius:6px;
+    border:1px solid var(--border); background: var(--surface-sunken);
+    color: var(--text-primary); cursor:default;
+  }
+  #home .actions button:hover { border-color: var(--accent-line); }
+  /* DESIGN.md §7 — primary is Lilac deep on Lilac wash with a Lilac line,
+     not a filled accent. The filled variant does not exist in this palette. */
+  #home .actions button kbd { margin-left:2px; opacity:.75; }
+  #home .actions button.primary {
+    background: var(--accent-wash); border-color: var(--accent-line);
+    color: var(--accent-deep); font-weight:600;
+  }
+  #home .empty { color: var(--text-muted); font-size:12px; padding:2px 10px; }
+  #home .keys { color: var(--text-muted); font-size:11px; border-top:1px solid var(--border);
+                padding-top:14px; margin-top:4px; }
+  #home kbd {
+    font: inherit; font-size:11px; background: var(--surface-sunken);
+    border:1px solid var(--border); border-radius:4px; padding:1px 5px;
   }
 
   /* DM4 — depth via surface lightness, not shadow. Shadows are invisible on dark. */
@@ -268,7 +316,56 @@
 </style>
 </head>
 <body>
-<div id="placeholder">No file selected. Right-click a container to add files.</div>
+<div id="placeholder"><div id="home">
+  <div class="brand">
+    <!-- REQ-122 — the app mark, drawn rather than embedded: sharp at any size, no extra
+         asset to keep in step with AppIcon.icns. Geometry matches make-icon.swift —
+         6% inset, 22.5% corner radius, white MDW at ~34% of the width. -->
+    <svg class="mark" viewBox="0 0 100 100" role="img" aria-label="MDWatch">
+      <defs>
+        <linearGradient id="mdwg" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#6F5FD3"/>
+          <stop offset="1" stop-color="#4C3DB4"/>
+        </linearGradient>
+      </defs>
+      <rect x="6" y="6" width="88" height="88" rx="19.8" ry="19.8" fill="url(#mdwg)"/>
+      <text x="50" y="50" fill="#fff" text-anchor="middle" dominant-baseline="central"
+            font-family="-apple-system, system-ui, sans-serif"
+            font-size="26" font-weight="600" letter-spacing="-0.8">MDW</text>
+    </svg>
+    <div>
+      <h1>MDWatch</h1>
+      <p class="sub">Watch what your agents write.</p>
+    </div>
+  </div>
+
+  <section id="home-changed" style="display:none">
+    <h2>Changed while you were away</h2>
+    <ul id="home-changed-list"></ul>
+  </section>
+
+  <section>
+    <h2>Recent</h2>
+    <ul id="home-recent-list"></ul>
+    <div class="empty" id="home-recent-empty">Nothing yet. Add a file to begin.</div>
+  </section>
+
+  <section>
+    <h2>Start</h2>
+    <div class="actions">
+      <button class="primary" onclick="home('quickOpen')">Open Quickly&hellip; &nbsp;<kbd>&#8984;K</kbd></button>
+      <button onclick="home('addFiles')">Add Files…</button>
+      <button onclick="home('createFile')">New File…</button>
+      <button onclick="home('newContainer')">New Container…</button>
+      <button onclick="home('importAgents')">Import Agent Folder…</button>
+    </div>
+  </section>
+
+  <div class="keys">
+    <kbd>&#8679;&#8984;H</kbd> home &nbsp;·&nbsp; <kbd>&#8984;K</kbd> open quickly &nbsp;·&nbsp; <kbd>&#8984;S</kbd> save
+    &nbsp;·&nbsp; <kbd>&#8679;&#8984;A</kbd> send to agent &nbsp;·&nbsp; <kbd>&#8984;,</kbd> settings
+  </div>
+</div></div>
 <div id="app" style="display:none"></div>
 <div id="source"></div>
 <div id="bubble"><span class="hint"></span><button id="bubble-send">Send to Agent</button></div>
@@ -333,6 +430,23 @@ function ensureEditor(){
     }
   });
   applyEditorTheme(isDark());   // the editor is built after setTheme may have run
+  enableSpellcheck();           // REQ-127
+}
+
+// REQ-127 — macOS spell checking in the editor.
+//
+// WebKit only checks contenteditable regions that ask for it. Toast UI builds its
+// ProseMirror surface after construction, so the attribute is applied once the element
+// exists — and again on a mode switch, because the source view is a different element.
+function enableSpellcheck(){
+  const targets = document.querySelectorAll(
+    '.toastui-editor-ww-container .ProseMirror, .toastui-editor-md-container .ProseMirror, #source .cm-content');
+  targets.forEach(function(el){
+    el.setAttribute('spellcheck', 'true');
+    el.setAttribute('autocorrect', 'off');     // silently rewriting Markdown is worse
+    el.setAttribute('autocapitalize', 'off');
+  });
+  return targets.length;
 }
 
 // Called from Swift to load a document.
@@ -398,6 +512,75 @@ function requestSave(){
   post({type:'saveContent', markdown: markdown});
 }
 
+// REQ-123 — ⌘S, caught here because AppKit never sees it.
+//
+// Toast UI is ProseMirror-based and calls preventDefault() on Cmd-S, so WebKit stops
+// the key before it reaches the menu. The File > Save menu item works; the shortcut
+// does nothing. Capture phase on window, so we run before the editor's own handler.
+window.addEventListener('keydown', function(e){
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.key === 's' || e.key === 'S')) {
+    e.preventDefault();
+    e.stopPropagation();
+    post({type:'saveRequested'});
+  }
+}, true);
+
+// REQ-118 — home screen.
+//
+// The list is pushed from Swift rather than read here: the web layer has no filesystem
+// and no idea which files exist, which container they sit in, or whether an agent has
+// touched them. It renders what it is given and reports clicks back.
+function home(action, path){
+  post({type:'home', action: action, path: path || ''});
+}
+
+function setHome(payload){
+  const data = typeof payload === 'string' ? JSON.parse(payload) : payload;
+
+  const recent = document.getElementById('home-recent-list');
+  const empty  = document.getElementById('home-recent-empty');
+  recent.innerHTML = '';
+  (data.recent || []).forEach(function(f){
+    recent.appendChild(row(f, null));
+  });
+  empty.style.display = (data.recent || []).length ? 'none' : 'block';
+
+  const changedSection = document.getElementById('home-changed');
+  const changed = document.getElementById('home-changed-list');
+  changed.innerHTML = '';
+  (data.changed || []).forEach(function(f){
+    changed.appendChild(row(f, 'changed'));
+  });
+  changedSection.style.display = (data.changed || []).length ? 'block' : 'none';
+}
+
+function row(f, tag){
+  const li = document.createElement('li');
+  const b  = document.createElement('button');
+  b.className = 'row';
+  b.onclick = function(){ home('open', f.path); };
+  b.title = f.path;
+
+  const name = document.createElement('span');
+  name.className = 'name';
+  name.textContent = f.name;
+  b.appendChild(name);
+
+  const where = document.createElement('span');
+  where.className = 'where';
+  where.textContent = f.where || '';
+  b.appendChild(where);
+
+  if (tag) {
+    const t = document.createElement('span');
+    t.className = 'tag';
+    t.textContent = '\u21bb';
+    b.appendChild(t);
+  }
+  li.appendChild(b);
+  return li;
+}
+
 function clearDoc(){
   suppressChange = true;
   if (editor) editor.setMarkdown('', false);
@@ -417,6 +600,7 @@ function clearDoc(){
 // preview pane and tab bar, which is what made MD look identical to Preview. Owning the
 // source view makes the toggle deterministic and outlives the engine (REQ-711).
 function setMode(mode){
+  setTimeout(enableSpellcheck, 0);   // REQ-127 — the two views are different elements
   const next = (mode === 'markdown') ? 'markdown' : 'preview';
   if (next === currentMode) return;
 
