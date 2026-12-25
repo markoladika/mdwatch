@@ -26,7 +26,7 @@ export async function openPage() {
 
     /// Loads a document the way the host does, and waits for the engine to finish tidying.
     async load(text) {
-      await page.evaluate((t) => { window.__posted.length = 0; setMode("preview"); loadDoc(t); }, text);
+      await page.evaluate((t) => { window.__posted.length = 0; setBanner(null); setMode("preview"); loadDoc(t); }, text);
       await page.waitForTimeout(300);
       await page.evaluate(() => reportChangeNow());
     },

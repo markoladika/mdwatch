@@ -118,6 +118,30 @@ test("when the engine cannot take a document, the source is shown instead of not
   await page.page.evaluate(() => { editor.setMarkdown = window.__realSet; });
 });
 
+test("after a switch to dark, headings in the source view are light, not dark on dark", async () => {
+  await page.page.evaluate(() => setTheme("light", false));
+  await page.load("# Heading\n\n**bold** text\n");
+  await page.page.evaluate(() => { setMode("markdown"); setTheme("dark", true); });
+  await page.page.waitForTimeout(200);
+  const colours = await page.page.evaluate(() =>
+    Array.from(document.querySelectorAll("#source .cm-line span")).map((s) => getComputedStyle(s).color));
+  const brightness = (rgb) => rgb.match(/\d+/g).slice(0, 3).reduce((a, n) => a + Number(n), 0) / 3;
+  assert.ok(colours.length > 0);
+  for (const colour of colours) assert.ok(brightness(colour) > 110, "too dark on a dark page: " + colour);
+  await page.page.evaluate(() => { setTheme("light", false); setMode("preview"); });
+});
+
+test("the status strip takes its own room instead of covering the document", async () => {
+  await page.load("# A\n\nBody\n");
+  const before = await page.page.evaluate(() => document.getElementById("app").getBoundingClientRect().top);
+  await page.page.evaluate(() => setBanner({ kind: "info", text: "Reloaded" }));
+  const strip = await page.page.evaluate(() => document.getElementById("banner").getBoundingClientRect().bottom);
+  const during = await page.page.evaluate(() => document.getElementById("app").getBoundingClientRect().top);
+  assert.ok(during >= strip - 1, `document starts at ${during}, strip ends at ${strip}`);
+  await page.page.evaluate(() => setBanner(null));
+  assert.equal(await page.page.evaluate(() => document.getElementById("app").getBoundingClientRect().top), before);
+});
+
 test("the status strip shows, offers its actions, and reports a press", async () => {
   await page.load("# A\n");
   await page.page.evaluate(() => setBanner({ kind: "conflict", text: "changed on disk", theirs: "# B\n",

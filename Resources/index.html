@@ -237,6 +237,11 @@
     font: 12px -apple-system, system-ui, sans-serif;
   }
   #banner.shown { display: block; }
+  /* The strip takes its own room at the top: the document moves down, nothing is covered. */
+  body.has-banner #app, body.has-banner #source, body.has-banner #placeholder {
+    height: calc(100vh - var(--banner-height, 0px)) !important;
+    margin-top: var(--banner-height, 0px);
+  }
   #banner .line { display: flex; align-items: center; gap: 10px; padding: 7px 14px; }
   #banner .text { flex: 1 1 auto; min-width: 0; }
   #banner[data-kind="error"] .text::before    { content: "\26A0\FE0E  "; }
@@ -385,13 +390,14 @@
     <div class="actions">
       <button class="primary" onclick="home('quickOpen')">Open Quickly&hellip; &nbsp;<kbd>&#8984;K</kbd></button>
       <button onclick="home('addFiles')">Add Files…</button>
-      <button onclick="home('createFile')">New File…</button>
+      <button onclick="home('newFile')">New File &nbsp;<kbd>&#8984;N</kbd></button>
       <button onclick="home('newContainer')">New Container…</button>
       <button onclick="home('importAgents')">Import Agent Folder…</button>
     </div>
   </section>
 
   <div class="keys">
+    <kbd>&#8984;V</kbd> here opens a pasted path or link &nbsp;·&nbsp; <kbd>&#8984;N</kbd> new file &nbsp;·&nbsp;
     <kbd>&#8679;&#8984;H</kbd> home &nbsp;·&nbsp; <kbd>&#8984;K</kbd> open quickly &nbsp;·&nbsp; <kbd>&#8984;S</kbd> save
     &nbsp;·&nbsp; <kbd>&#8679;&#8984;A</kbd> send to agent &nbsp;·&nbsp; <kbd>&#8984;,</kbd> settings
   </div>
@@ -619,7 +625,7 @@ function setBanner(payload){
   const el = document.getElementById('banner');
   clearTimeout(bannerTimer);
   const data = typeof payload === 'string' ? JSON.parse(payload) : payload;
-  if (!data) { el.className = ''; return; }
+  if (!data) { hideBanner(); return; }
 
   el.dataset.kind = data.kind;
   el.querySelector('.text').textContent = data.text;
@@ -634,6 +640,7 @@ function setBanner(payload){
         el.querySelector('pre').textContent =
           MDWSource.changeBlock(data.theirs || '', currentMarkdown()) || 'No difference.';
         el.classList.toggle('diff');
+        fitBanner();
         return;
       }
       post({type:'banner', action: a.id});
@@ -641,7 +648,21 @@ function setBanner(payload){
     actions.appendChild(b);
   });
   el.className = 'shown';
-  if (data.hideAfter) bannerTimer = setTimeout(function(){ el.className = ''; }, data.hideAfter);
+  fitBanner();
+  if (data.hideAfter) bannerTimer = setTimeout(hideBanner, data.hideAfter);
+}
+
+function hideBanner(){
+  document.getElementById('banner').className = '';
+  fitBanner();
+}
+
+/// Makes room for the strip — or gives the room back.
+function fitBanner(){
+  const el = document.getElementById('banner');
+  const shown = el.classList.contains('shown');
+  document.body.classList.toggle('has-banner', shown);
+  document.documentElement.style.setProperty('--banner-height', (shown ? el.offsetHeight : 0) + 'px');
 }
 
 // ---------------------------------------------------------------- home screen (REQ-118)

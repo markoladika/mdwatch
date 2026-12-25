@@ -11,7 +11,7 @@ extension AppDelegate {
         case "open":         router.open(text: path, from: "home")
         case "openText":     router.open(text: path, from: "paste")
         case "addFiles":     _ = sidebar.addFiles()
-        case "createFile":   sidebar.newFile(nil)
+        case "newFile":      newFile(in: nil)
         case "newContainer": sidebar.newContainer()
         case "importAgents": sidebar.importAgentFolder()
         case "quickOpen":    showQuickOpen()                       // REQ-119

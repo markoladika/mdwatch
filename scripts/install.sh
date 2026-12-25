@@ -35,7 +35,7 @@ done <<< "$stale_list"
 echo "==> Installing to ${DEST}…"
 rm -rf "$DEST"
 cp -R "$SRC" "$DEST"
-codesign --force --deep --sign - "$DEST" 2>/dev/null || echo "    (codesign skipped)"
+./scripts/sign.sh "$DEST" || echo "    (codesign skipped)"
 # Ad-hoc signed builds are quarantined; without this the first launch is blocked.
 xattr -dr com.apple.quarantine "$DEST" 2>/dev/null || true
 "$LSREG" -f "$DEST"
@@ -70,6 +70,16 @@ case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) echo "    Add ~/.local/bin to yo
 # Services ("Open in MDWatch", "New Markdown File in MDWatch") are read from the app at login;
 # this makes them appear now.
 /System/Library/CoreServices/pbs -update 2>/dev/null || true
+
+# Finder's right-click item. Registering and switching it on is all that can be done from
+# here; whether Finder then shows it is Finder's decision (System Settings > General >
+# Login Items & Extensions > Finder lists it).
+EXT="$DEST/Contents/PlugIns/MDWatchFinderSync.appex"
+if [ -d "$EXT" ]; then
+  pluginkit -a "$EXT" 2>/dev/null || true
+  pluginkit -e use -i app.mdwatch.MDWatch.FinderSync 2>/dev/null || true
+  echo "==> Finder extension: $(pluginkit -m -i app.mdwatch.MDWatch.FinderSync 2>/dev/null | head -1 | sed 's/^ *//' || echo 'not registered')"
+fi
 
 # Unregistering the build copy does not stick: macOS re-scans the directory and adds
 # it back, so a second MDWatch keeps appearing in Open With and can win the Markdown

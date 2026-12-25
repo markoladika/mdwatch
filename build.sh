@@ -144,8 +144,20 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
+# Finder's right-click menu: "New Markdown File in MDWatch", on a folder or on empty space.
+# A Finder Sync extension — the only thing that can put an item there.
+echo "==> Building the Finder extension…"
+EXT="$APP/Contents/PlugIns/MDWatchFinderSync.appex"
+mkdir -p "$EXT/Contents/MacOS"
+sed "s/__VERSION__/$VERSION/g" FinderExtension/Info.plist > "$EXT/Contents/Info.plist"
+swiftc -O -module-name MDWatchFinderSync -parse-as-library -application-extension \
+  -target arm64-apple-macos13.0 -framework Cocoa -framework FinderSync \
+  -Xlinker -e -Xlinker _NSExtensionMain \
+  FinderExtension/FinderSync.swift -o "$EXT/Contents/MacOS/MDWatchFinderSync" 2>/dev/null \
+  || { echo "   (Finder extension skipped: it did not compile)"; rm -rf "$APP/Contents/PlugIns"; }
+
 echo "==> Ad-hoc signing…"
-codesign --force --deep --sign - "$APP" 2>/dev/null || echo "   (codesign skipped)"
+./scripts/sign.sh "$APP" || echo "   (codesign skipped)"
 
 # macOS registers any .app it finds, so every build adds a second MDWatch to
 # Open With and to the Markdown handler list — and LaunchServices does not prefer

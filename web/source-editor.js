@@ -65,6 +65,10 @@ function theme(fontSize) {
 }
 
 const themeSlot = new Compartment();
+// The syntax colours are read from the CSS tokens when the style is BUILT, so they are
+// rebuilt when the theme changes. Left as built, a view made in light mode kept its dark
+// headings and bold text after a switch to dark: dark on dark, unreadable.
+const coloursSlot = new Compartment();
 
 export function create(parent, { value = "", fontSize = 13, onChange } = {}) {
   const view = new EditorView({
@@ -77,7 +81,7 @@ export function create(parent, { value = "", fontSize = 13, onChange } = {}) {
         highlightActiveLine(),
         EditorView.lineWrapping,
         markdown(),
-        syntaxHighlighting(highlightStyle()),
+        coloursSlot.of(syntaxHighlighting(highlightStyle())),
         themeSlot.of(theme(fontSize)),
         keymap.of([...defaultKeymap, ...historyKeymap]),
         EditorView.updateListener.of((u) => { if (u.docChanged && onChange) onChange(); }),
@@ -121,7 +125,8 @@ export function create(parent, { value = "", fontSize = 13, onChange } = {}) {
     setFontSize(px) { view.dispatch({ effects: themeSlot.reconfigure(theme(px)) }); },
     /// Re-read CSS variables after a theme change (DM10).
     refreshTheme(px) {
-      view.dispatch({ effects: themeSlot.reconfigure(theme(px)) });
+      view.dispatch({ effects: [themeSlot.reconfigure(theme(px)),
+                                coloursSlot.reconfigure(syntaxHighlighting(highlightStyle()))] });
     },
   };
 }
