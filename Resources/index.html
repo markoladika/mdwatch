@@ -400,26 +400,19 @@
 <script src="toastui-editor-all.min.js"></script>
 <script src="cm-markdown.min.js"></script>
 <script>
-let editor = null;
-let suppressChange = false;     // true while we set content programmatically
-let currentMode = 'preview';    // REQ-1109
-let source = null;              // CodeMirror instance (REQ-1506)
+// The page: wires the two editors, the home screen and the status strip to the host.
+// What the document IS — its text, whether it is saved, what the user changed — lives in
+// DocState (web/doc-state.js); how a save keeps the file's own formatting lives in
+// web/patch-save.js. Both are bundled into MDWSource and tested on their own.
+
+let editor = null;              // Toast UI — the rendered, editable view
+let source = null;              // CodeMirror — the raw Markdown view (REQ-1502)
+let suppressChange = false;     // true while content is being set by the page itself
+let currentMode = 'preview';    // REQ-1109 — the view that is showing
+let wantedMode = 'preview';     // the view the user asked for
+let previewBroken = false;      // the engine could not take this document; source is shown
 let zoom = 1;
-// Dirty is measured per mode. Toast UI NORMALISES markdown on round-trip — list
-// markers, escaping, trailing space — so getMarkdown() after a clean load rarely equals
-// the file text. Comparing against the file therefore reported dirty immediately.
-// Each view is compared against ITS OWN baseline instead.
-const baseline = { preview: '', markdown: '' };
-
-// REQ-1618 — a SECOND baseline, set only when a document is loaded and never by a save.
-// The dirty flag asks "is there anything unsaved?"; the agent asks "what did I change in
-// this file?". Saving answers the first and must not erase the second — which is exactly
-// what it was doing, because Send-to-Agent saves first (REQ-1607).
-const sessionBaseline = { preview: '', markdown: '' };
-
-// REQ-1619 — Toast UI keeps normalising for a few frames after setMarkdown. Any change
-// inside this window is the editor settling, not the user typing.
-let settlingUntil = 0;
+const doc = new MDWSource.DocState();
 const SOURCE_BASE = 13;         // px at 100%
 
 function post(msg){ try { window.webkit.messageHandlers.bridge.postMessage(msg); } catch(e){} }
@@ -428,132 +421,193 @@ function isDark(){
   return document.documentElement.getAttribute('data-theme') === 'dark';
 }
 
-// REQ-1502 — the raw-source view, with Markdown syntax colouring.
 function ensureSource(){
   if (source) return source;
   source = MDWSource.create(document.getElementById('source'), {
     value: '',
     fontSize: SOURCE_BASE * zoom,
-    onChange: reportChangeIfReal
+    onChange: reportChange
   });
   return source;
 }
 
 function ensureEditor(){
   if (editor) return;
-  document.getElementById('placeholder').style.display = 'none';
   const app = document.getElementById('app');
-  app.style.display = 'block';
   editor = new toastui.Editor({
     el: app,
     height: '100%',
-    initialEditType: currentMode === 'markdown' ? 'markdown' : 'wysiwyg',
-    previewStyle: 'tab',   // preview pane is hidden by CSS — MD mode is source only
+    initialEditType: 'wysiwyg',
+    previewStyle: 'tab',
     usageStatistics: false,          // REQ-302
+    frontMatter: true,               // a leading `---` block is metadata, not a rule and a heading
     hideModeSwitch: true,            // our toolbar owns the mode (REQ-1109)
     theme: isDark() ? 'dark' : 'light',
     autofocus: false,
-    events: {
-      change: reportChangeIfReal
-    }
+    events: { change: reportChange }
   });
-  applyEditorTheme(isDark());   // the editor is built after setTheme may have run
+  applyEditorTheme(isDark());
   enableSpellcheck();           // REQ-127
 }
 
-// REQ-127 — macOS spell checking in the editor.
-//
-// WebKit only checks contenteditable regions that ask for it. Toast UI builds its
-// ProseMirror surface after construction, so the attribute is applied once the element
-// exists — and again on a mode switch, because the source view is a different element.
+function showEditor(){
+  document.getElementById('placeholder').style.display = 'none';
+  document.getElementById('app').style.display = 'block';
+}
+
+// REQ-127 — macOS spell checking. WebKit only checks editable regions that ask for it.
 function enableSpellcheck(){
-  const targets = document.querySelectorAll(
-    '.toastui-editor-ww-container .ProseMirror, .toastui-editor-md-container .ProseMirror, #source .cm-content');
-  targets.forEach(function(el){
+  document.querySelectorAll(
+    '.toastui-editor-ww-container .ProseMirror, #source .cm-content').forEach(function(el){
     el.setAttribute('spellcheck', 'true');
     el.setAttribute('autocorrect', 'off');     // silently rewriting Markdown is worse
     el.setAttribute('autocapitalize', 'off');
   });
-  return targets.length;
+}
+
+// ---------------------------------------------------------------- user input
+//
+// The engine keeps tidying its own output for a moment after it is handed a document.
+// That is not an edit. An edit is something the USER did — so the page notes real input,
+// and a change before any input is absorbed rather than reported. This replaces a 400 ms
+// "settling" window, which also swallowed whatever was typed inside it.
+
+const NOT_EDITS = ['Shift','Meta','Control','Alt','CapsLock','Escape','ArrowUp','ArrowDown',
+                   'ArrowLeft','ArrowRight','Home','End','PageUp','PageDown'];
+const NOT_EDIT_SHORTCUTS = ['s','a','c','f','k',',','+','-','=','0','\\','h','q','w','n','o'];
+
+window.addEventListener('keydown', function(e){
+  // REQ-123 — ⌘S is caught here because the editor swallows it before AppKit sees it.
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 's') {
+    e.preventDefault();
+    e.stopPropagation();
+    post({type:'saveRequested'});
+    return;
+  }
+  if (NOT_EDITS.includes(e.key)) return;
+  if ((e.metaKey || e.ctrlKey) && NOT_EDIT_SHORTCUTS.includes(e.key.toLowerCase())) return;
+  doc.touch();
+}, true);
+
+['beforeinput','paste','cut','drop'].forEach(function(type){
+  window.addEventListener(type, function(){ doc.touch(); }, true);
+});
+
+// A formatting button is an edit too.
+window.addEventListener('mousedown', function(e){
+  if (e.target.closest && e.target.closest(
+      '.toastui-editor-defaultUI-toolbar, .toastui-editor-popup, .toastui-editor-context-menu')) doc.touch();
+}, true);
+
+// ---------------------------------------------------------------- the document
+
+/// The text as it would be written to disk, whichever view is showing.
+function currentMarkdown(){
+  if (currentMode === 'markdown') return source ? source.value : doc.disk;
+  return editor ? doc.fromPreview(editor.getMarkdown()) : doc.disk;
+}
+
+/// Hands the rendered view a document. False when the engine cannot take it — it throws
+/// on some input, and a document must never fail to appear because of that.
+function feedPreview(text){
+  try {
+    editor.setMarkdown(MDWSource.toEngine(text), false);
+    doc.fed(text, editor.getMarkdown());
+    return true;
+  } catch (e) {
+    post({type:'debug', msg: 'the rendered view refused this document: ' + e});
+    try { editor.setMarkdown('', false); } catch (_) {}
+    return false;
+  }
+}
+
+/// Shows the view the user asked for — or the source, when the rendered view cannot
+/// display this document.
+function applyMode(){
+  currentMode = previewBroken ? 'markdown' : wantedMode;
+  document.body.classList.toggle('mode-markdown', currentMode === 'markdown');
+  if (previewBroken) {
+    setBanner({kind:'info', hideAfter: 8000,
+      text: 'Showing the source: the formatted view cannot display this file.'});
+  }
 }
 
 // Called from Swift to load a document.
 function loadDoc(markdown){
   ensureEditor();
+  showEditor();
   suppressChange = true;
-  editor.setMarkdown(markdown, false);
-  ensureSource().value = markdown;      // must be INSIDE the suppressed window
-  baseline.markdown = markdown;
-  baseline.preview = editor.getMarkdown();   // the editor's OWN normalised form
-  sessionBaseline.markdown = baseline.markdown;
-  sessionBaseline.preview = baseline.preview;
-  settlingUntil = Date.now() + 400;          // REQ-1619
+  doc.load(markdown);
+  previewBroken = !feedPreview(markdown);
+  ensureSource().value = markdown;
+  applyMode();
   suppressChange = false;
+  lastReported = 'clean';
   post({type:'loaded'});
 }
 
-// BUG — switching files prompted "save changes?" with nothing edited.
-//
-// Two causes: the CodeMirror assignment above sat outside the suppressed window, so
-// loading a document fired its change listener; and Toast UI emits `change`
-// asynchronously after setMarkdown, so a boolean flag cannot cover it either.
-//
-// Fix: the flag guards the synchronous window, and CONTENT is the authority —
-// an edit only counts if the text actually differs from what was loaded. Same
-// reasoning as REQ-203, which compares content rather than trusting a flag.
-function isClean(){
-  return currentMarkdown() === baseline[currentMode === 'markdown' ? 'markdown' : 'preview'];
+function clearDoc(){
+  suppressChange = true;
+  doc.clear();
+  if (editor) editor.setMarkdown('', false);
+  if (source) source.value = '';
+  suppressChange = false;
+  lastReported = 'clean';
+  document.getElementById('app').style.display = 'none';
+  document.getElementById('placeholder').style.display = 'flex';
 }
 
 let dirtyTimer = null;
+let lastReported = 'clean';
 
-/// REQ-1623 — comparing content means serialising the document, which is expensive on a
-/// large file. Coalesce bursts of change events instead of doing it per keystroke.
-function reportChangeIfReal(){
+/// Something changed in an editor.
+function reportChange(){
   if (suppressChange) return;
+  // Say "unsaved" at once when the user has done something — working out the exact text
+  // is expensive on a large file and is done a moment later (REQ-1623). Waiting for that
+  // before saying anything left a window in which a quit asked nothing.
+  if (doc.touched && lastReported !== 'dirty') { lastReported = 'dirty'; post({type:'dirty'}); }
   clearTimeout(dirtyTimer);
   dirtyTimer = setTimeout(reportChangeNow, 150);
 }
 
 function reportChangeNow(){
-  const key = currentMode === 'markdown' ? 'markdown' : 'preview';
-  const now = currentMarkdown();
-
-  // REQ-1619 — still settling: this is the editor renormalising its own output, not an
-  // edit. Rebase both baselines and stay clean.
-  if (Date.now() < settlingUntil) {
-    baseline[key] = now;
-    sessionBaseline[key] = now;
+  clearTimeout(dirtyTimer);
+  if (currentMode !== 'markdown' && editor && doc.absorbIfUntouched(editor.getMarkdown())) {
+    lastReported = 'clean';
     post({type:'clean'});
     return;
   }
-
-  post({type: now === baseline[key] ? 'clean' : 'dirty'});
+  lastReported = doc.isDirty(currentMarkdown()) ? 'dirty' : 'clean';
+  post({type: lastReported});
 }
 
-// Called from Swift when a save starts. The text goes out; nothing is marked clean yet.
+// ---------------------------------------------------------------- saving
 //
-// The baselines move only when Swift confirms the bytes are on disk (saveCommitted). A
-// save that is refused or fails leaves the document exactly as unsaved as it was.
-let pendingSave = null;
+// Called from Swift when a save starts. The text goes out; nothing counts as saved until
+// Swift confirms the bytes are on disk. A save that is refused or fails leaves the
+// document exactly as unsaved as it was.
 
 function requestSave(){
-  const markdown = currentMarkdown();
-  pendingSave = { markdown: markdown, preview: editor ? editor.getMarkdown() : markdown };
-  post({type:'saveContent', markdown: markdown});
+  const text = currentMarkdown();
+  doc.saving(text);
+  post({type:'saveContent', markdown: text});
 }
 
 function saveCommitted(){
-  if (!pendingSave) return;
-  baseline.markdown = pendingSave.markdown;
-  baseline.preview = pendingSave.preview;
-  pendingSave = null;
-  reportChangeNow();          // typed while the save was in flight? still dirty
+  doc.committed();
+  if (doc.fallback) {
+    setBanner({kind:'info', hideAfter: 6000,
+      text: 'Saved. This file could not be matched line by line, so its formatting was normalised.'});
+  }
+  reportChangeNow();          // typed while the save was in flight? still unsaved
 }
 
-function saveRejected(){ pendingSave = null; }
+function saveRejected(){ doc.rejected(); }
 
-// The status strip. `payload` is null to hide it, or
+// ---------------------------------------------------------------- the status strip
+//
+// `payload` is null to hide it, or
 //   { kind: 'progress'|'info'|'error'|'conflict', text, actions: [{id, title, primary}],
 //     theirs: text to diff against (conflicts), hideAfter: ms }
 let bannerTimer = null;
@@ -587,46 +641,27 @@ function setBanner(payload){
   if (data.hideAfter) bannerTimer = setTimeout(function(){ el.className = ''; }, data.hideAfter);
 }
 
-// REQ-123 — ⌘S, caught here because AppKit never sees it.
+// ---------------------------------------------------------------- home screen (REQ-118)
 //
-// Toast UI is ProseMirror-based and calls preventDefault() on Cmd-S, so WebKit stops
-// the key before it reaches the menu. The File > Save menu item works; the shortcut
-// does nothing. Capture phase on window, so we run before the editor's own handler.
-window.addEventListener('keydown', function(e){
-  if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.key === 's' || e.key === 'S')) {
-    e.preventDefault();
-    e.stopPropagation();
-    post({type:'saveRequested'});
-  }
-}, true);
+// The list is pushed from Swift: the web layer has no filesystem. It renders what it is
+// given and reports clicks back.
 
-// REQ-118 — home screen.
-//
-// The list is pushed from Swift rather than read here: the web layer has no filesystem
-// and no idea which files exist, which container they sit in, or whether an agent has
-// touched them. It renders what it is given and reports clicks back.
 function home(action, path){
   post({type:'home', action: action, path: path || ''});
 }
 
 function setHome(payload){
   const data = typeof payload === 'string' ? JSON.parse(payload) : payload;
+  fillList('home-recent-list', data.recent || [], null);
+  document.getElementById('home-recent-empty').style.display = (data.recent || []).length ? 'none' : 'block';
+  fillList('home-changed-list', data.changed || [], 'changed');
+  document.getElementById('home-changed').style.display = (data.changed || []).length ? 'block' : 'none';
+}
 
-  const recent = document.getElementById('home-recent-list');
-  const empty  = document.getElementById('home-recent-empty');
-  recent.innerHTML = '';
-  (data.recent || []).forEach(function(f){
-    recent.appendChild(row(f, null));
-  });
-  empty.style.display = (data.recent || []).length ? 'none' : 'block';
-
-  const changedSection = document.getElementById('home-changed');
-  const changed = document.getElementById('home-changed-list');
-  changed.innerHTML = '';
-  (data.changed || []).forEach(function(f){
-    changed.appendChild(row(f, 'changed'));
-  });
-  changedSection.style.display = (data.changed || []).length ? 'block' : 'none';
+function fillList(id, files, tag){
+  const list = document.getElementById(id);
+  list.innerHTML = '';
+  files.forEach(function(f){ list.appendChild(row(f, tag)); });
 }
 
 function row(f, tag){
@@ -635,87 +670,50 @@ function row(f, tag){
   b.className = 'row';
   b.onclick = function(){ home('open', f.path); };
   b.title = f.path;
-
-  const name = document.createElement('span');
-  name.className = 'name';
-  name.textContent = f.name;
-  b.appendChild(name);
-
-  const where = document.createElement('span');
-  where.className = 'where';
-  where.textContent = f.where || '';
-  b.appendChild(where);
-
-  if (tag) {
-    const t = document.createElement('span');
-    t.className = 'tag';
-    t.textContent = '\u21bb';
-    b.appendChild(t);
-  }
+  [['name', f.name], ['where', f.where || '']].concat(tag ? [['tag', '\u21bb']] : []).forEach(function(part){
+    const span = document.createElement('span');
+    span.className = part[0];
+    span.textContent = part[1];
+    b.appendChild(span);
+  });
   li.appendChild(b);
   return li;
 }
 
-function clearDoc(){
-  suppressChange = true;
-  if (editor) editor.setMarkdown('', false);
-  if (source) source.value = '';
-  baseline.markdown = '';
-  baseline.preview = '';
-  sessionBaseline.markdown = '';
-  sessionBaseline.preview = '';
-  suppressChange = false;
-  document.getElementById('app').style.display = 'none';
-  document.getElementById('placeholder').style.display = 'flex';
-}
-
-// REQ-1109 / REQ-1502 — mode toggle.
+// ---------------------------------------------------------------- mode (REQ-1109, REQ-1502)
 //
-// MD mode shows OUR textarea, not Toast UI's markdown mode: that mode ships its own
-// preview pane and tab bar, which is what made MD look identical to Preview. Owning the
-// source view makes the toggle deterministic and outlives the engine (REQ-711).
+// The source view shows the file's own text — with any edits made in the rendered view
+// merged in — never the engine's reformatted version of it.
+
 function setMode(mode){
-  setTimeout(enableSpellcheck, 0);   // REQ-127 — the two views are different elements
-  const next = (mode === 'markdown') ? 'markdown' : 'preview';
-  if (next === currentMode) return;
+  setTimeout(enableSpellcheck, 0);
+  wantedMode = (mode === 'markdown') ? 'markdown' : 'preview';
+  if (wantedMode === currentMode) return;
 
-  // Switching copies text between views. If the document was clean, it stays clean —
-  // so the target view's baseline becomes the text we just handed it.
-  const wasClean = isClean();
-
-  if (next === 'markdown') {
-    const text = editor ? editor.getMarkdown() : '';
-    suppressChange = true;
-    ensureSource().value = text;
-    suppressChange = false;
-    if (wasClean) { baseline.markdown = text; }
-    if (!sessionBaseline.markdown) sessionBaseline.markdown = text;
-    document.body.classList.add('mode-markdown');
-    source.focus();
+  suppressChange = true;
+  if (wantedMode === 'markdown') {
+    ensureSource().value = currentMarkdown();
+    previewBroken = false;
   } else {
     ensureEditor();
-    const text = source ? source.value : '';
-    suppressChange = true;
-    editor.setMarkdown(text, false);
-    suppressChange = false;
-    if (wasClean) { baseline.preview = editor.getMarkdown(); }
-    if (!sessionBaseline.preview) sessionBaseline.preview = editor.getMarkdown();
-    document.body.classList.remove('mode-markdown');
+    const text = source ? source.value : doc.disk;
+    // Hand the rendered view the text only if it does not already show it; re-feeding
+    // would make the engine reformat again for nothing.
+    if (previewBroken || text !== doc.fromPreview(editor.getMarkdown())) {
+      previewBroken = !feedPreview(text);
+    }
   }
-  currentMode = next;
-  reportChangeIfReal();
+  applyMode();
+  if (currentMode === 'markdown') source.focus();
+  suppressChange = false;
+  reportChangeNow();
 }
 
-/// The text the user is actually looking at, whichever mode is showing.
-function currentMarkdown(){
-  if (currentMode === 'markdown') return source ? source.value : '';
-  return editor ? editor.getMarkdown() : '';
-}
+// ---------------------------------------------------------------- send to agent
+//
+// REQ-1623 — `selectionOnly` runs on every selection change, so it never serialises the
+// document. `agentContext` does, and is called only on send.
 
-// REQ-1605 / REQ-1612 — what would be sent to an agent.
-// Selection wins; otherwise the changes since load or last save.
-// REQ-1623 — the CHEAP half. `updateBubble` runs on every selectionchange, so it must
-// never serialise the document or diff it. Reading the selection is all it needs.
 function selectionOnly(){
   if (currentMode === 'markdown') return source ? source.selectedText().trim() : '';
   if (!editor) return '';
@@ -723,23 +721,16 @@ function selectionOnly(){
 }
 
 function agentContext(){
-  // REQ-1620 — always report BOTH. The sheet decides what travels.
-  // EXPENSIVE: serialises the document and diffs it. Call only on send.
-  let selection = '';
-  if (currentMode === 'markdown') {
-    selection = source ? source.selectedText() : '';
-  } else if (editor) {
-    try { selection = editor.getSelectedText() || ''; } catch (e) { selection = ''; }
-  }
-  selection = selection.trim();
+  const selection = selectionOnly();
+  const now = currentMarkdown();
 
-  // REQ-1613 / REQ-1615 — where the selection is, in Markdown line numbers.
+  // REQ-1613 / REQ-1615 — where the selection is, in the file's line numbers.
   let selectionLocation = '';
   if (selection) {
     let lines = (currentMode === 'markdown' && source) ? source.selectionLines() : null;
     let approximate = false;
     if (!lines) {
-      const found = MDWSource.locateInMarkdown(selection, currentMarkdown());
+      const found = MDWSource.locateInMarkdown(selection, now);
       if (found) { lines = found; approximate = !!found.ambiguous; }
     }
     if (lines) {
@@ -749,39 +740,62 @@ function agentContext(){
   }
 
   // REQ-1618 — against what was LOADED, so a save-before-send cannot erase it.
-  const base = sessionBaseline[currentMode === 'markdown' ? 'markdown' : 'preview'];
-  const now = currentMarkdown();
-
-  // REQ-1623 — one diff pass, three views of it. Skip entirely when unchanged.
   let changes = '', changedLines = '', changesLocation = '';
-  if (base !== now) {
-    changes = MDWSource.changeBlock(base, now);
-    changedLines = MDWSource.changedLineList(base, now);
-    changesLocation = MDWSource.changeSummary(base, now);
+  if (doc.session !== now) {
+    changes = MDWSource.changeBlock(doc.session, now);
+    changedLines = MDWSource.changedLineList(doc.session, now);
+    changesLocation = MDWSource.changeSummary(doc.session, now);
   }
-
   return { selection, selectionLocation, changes, changedLines, changesLocation };
 }
+
+// REQ-1614 — the selection bubble: a non-empty selection offers "Send to Agent" beside it.
+let bubbleTimer = null;
+document.addEventListener('selectionchange', function(){
+  clearTimeout(bubbleTimer);
+  bubbleTimer = setTimeout(updateBubble, 120);
+});
+
+function updateBubble(){
+  const bubble = document.getElementById('bubble');
+  const selection = window.getSelection();
+  const inDocument = selection.rangeCount && selection.anchorNode &&
+    (document.getElementById('app').contains(selection.anchorNode) ||
+     document.getElementById('source').contains(selection.anchorNode));
+  if (!inDocument || !selectionOnly()) { bubble.style.display = 'none'; return; }
+  const rect = selection.getRangeAt(0).getBoundingClientRect();
+  if (!rect.width && !rect.height) { bubble.style.display = 'none'; return; }
+  bubble.style.display = 'block';
+  const top = rect.top - bubble.offsetHeight - 8;
+  bubble.style.top = (top < 44 ? rect.bottom + 8 : top) + 'px';
+  bubble.style.left = Math.max(8, Math.min(window.innerWidth - bubble.offsetWidth - 8, rect.left)) + 'px';
+}
+
+document.getElementById('bubble-send').addEventListener('mousedown', function(e){
+  e.preventDefault();                       // keep the selection the click would clear
+  post({type:'sendToAgent'});
+});
 
 function postAgentContext(){
   post(Object.assign({ type:'agentContext' }, agentContext()));
 }
 
+// ---------------------------------------------------------------- appearance
+
 // REQ-1509 — reading column (68ch) or fill the window.
 function setFitWidth(on){
-  // Filling still keeps gutters — text against the window edge is unreadable.
   document.documentElement.style.setProperty('--measure', on ? '100%' : '68ch');
   document.documentElement.style.setProperty('--gutter', on ? '48px' : '32px');
 }
 
-// REQ-1506 — zoom. One control scales both the rendered document and the source view.
+// REQ-1506 — one control scales both the rendered document and the source view.
 function setZoom(factor){
   zoom = Math.min(2.5, Math.max(0.6, factor));
   document.documentElement.style.setProperty('--zoom', zoom);
   if (source) source.setFontSize(SOURCE_BASE * zoom);
 }
 
-// REQ-1413 — theme. 'system' resolves against the host's current appearance.
+// REQ-1413 — 'system' resolves against the host's current appearance.
 function setTheme(theme, systemIsDark){
   const dark = (theme === 'system') ? systemIsDark : (theme === 'dark');
   document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
@@ -789,16 +803,18 @@ function setTheme(theme, systemIsDark){
   if (source) source.refreshTheme(SOURCE_BASE * zoom);   // DM10 — re-read the tokens
 }
 
-/// Toast UI keys its dark stylesheet off a class on the wrapper. Applied to both the
-/// container and the default UI, and re-applied whenever the editor is (re)created.
 function applyEditorTheme(dark){
   ['#app', '.toastui-editor-defaultUI', '.toastui-editor-main']
     .forEach(sel => document.querySelector(sel)?.classList.toggle('toastui-editor-dark', dark));
 }
 
-// The automation door (Automation.swift). Does what a keystroke would: puts text into
-// whichever view is showing, through the editor's own input path.
+// ---------------------------------------------------------------- the automation door
+//
+// (Automation.swift.) Does what typing would: marks the input, then puts text into
+// whichever view is showing through that editor's own insert path.
+
 function automationType(text){
+  doc.touch();
   if (currentMode === 'markdown') { ensureSource().value = source.value + text; return; }
   ensureEditor();
   editor.moveCursorToEnd();
@@ -806,9 +822,11 @@ function automationType(text){
 }
 
 function automationReport(id){
+  const banner = document.getElementById('banner');
   post({type:'automationReport', id: id, mode: currentMode, markdown: currentMarkdown(),
-        clean: isClean(), banner: document.getElementById('banner').className === '' ? ''
-          : document.getElementById('banner').dataset.kind + ': ' + document.querySelector('#banner .text').textContent});
+        clean: !doc.isDirty(currentMarkdown()),
+        focused: !!document.activeElement && document.activeElement !== document.body,
+        banner: banner.className === '' ? '' : banner.dataset.kind + ': ' + banner.querySelector('.text').textContent});
 }
 
 post({type:'ready'});

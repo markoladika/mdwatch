@@ -75,6 +75,7 @@ extension AppDelegate {
             editor.requestContent()                 // REQ-1740 — the text lives in the web layer
 
         case .saved:
+            EventLog.emit("save.done", ["path": document.currentURL?.path ?? ""])
             toolbar.reflectSaveStatus(.saved)
             editor.saveCommitted()
             if strip == .saveFailed { show(nil, as: .none) }
