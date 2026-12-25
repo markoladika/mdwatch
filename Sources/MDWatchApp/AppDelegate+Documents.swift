@@ -197,9 +197,12 @@ extension AppDelegate {
         // REQ-130 — opening what is already open is a no-op.
         if let url, url == document.currentURL { return }
         if url == nil, document.currentURL == nil { return }
+        guard !isLeaving else { return }
+        isLeaving = true
 
         leaveDocument(then: { [weak self] in
             guard let self else { return }
+            self.isLeaving = false
             self.previousSelection = url
             if let url {
                 self.status.clearRefreshed(url)      // opening it IS the acknowledgement (REQ-1513)
@@ -214,6 +217,7 @@ extension AppDelegate {
             self.startWatchingLibrary()
         }, cancelled: { [weak self] in
             guard let self else { return }
+            self.isLeaving = false
             self.sidebar.reselect(self.previousSelection)
         })
     }

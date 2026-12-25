@@ -47,7 +47,7 @@ class Workspace:
 
 
 class App:
-    def __init__(self, containers=None, settings=None, automation=True, env=None):
+    def __init__(self, containers=None, settings=None, automation=True, env=None, locations=None):
         self.suite = "app.mdwatch.smoke." + uuid.uuid4().hex[:10]
         self.events = []
         self._queue = queue.Queue()
@@ -55,6 +55,7 @@ class App:
         self._settings = settings or {}
         self._automation = automation
         self._env = env or {}
+        self._locations = locations or []
         self.process = None
 
     # -- lifecycle
@@ -63,6 +64,9 @@ class App:
         stored = [{"id": str(uuid.uuid4()).upper(), "name": c["name"], "paths": c["paths"]}
                   for c in self._containers]
         self._write("containers", json.dumps(stored))
+        if self._locations:
+            self._write("locations", json.dumps([
+                dict({"id": str(uuid.uuid4()).upper(), "aliases": []}, **loc) for loc in self._locations]))
         for key, value in self._settings.items():
             self._write(key, value)
         env = dict(os.environ, MDWATCH_DEFAULTS_SUITE=self.suite, **self._env)
@@ -102,8 +106,8 @@ class App:
 
     # -- talking to it
 
-    def send(self, action, **query):
-        url = "mdwatch://" + action
+    def send(self, _target, **query):
+        url = "mdwatch://" + _target
         if query:
             url += "?" + urllib.parse.urlencode(query, quote_via=urllib.parse.quote)
         self.process.stdin.write(url + "\n")
@@ -159,6 +163,85 @@ class App:
             return True
         except subprocess.TimeoutExpired:
             return False
+
+
+    def until(self, what, condition, timeout=5.0, every=0.2):
+        """Polls the app's state until `condition(state)` holds; returns that state."""
+        deadline = time.time() + timeout
+        while True:
+            state = self.state()
+            if condition(state):
+                return state
+            if time.time() > deadline:
+                shown = {k: v for k, v in state.items() if k not in ("markdown", "_seen")}
+                raise Failure(f"{what} not reached within {timeout}s (state: {shown})")
+            time.sleep(every)
+
+    def open(self, path, timeout=8.0):
+        self.send("automation/open", path=path)
+        done = self.wait("open.done", lambda e: e["path"] == path, timeout)
+        time.sleep(0.6)      # the editor settles for a moment after a load
+        return done
+
+    def type(self, text):
+        self.send("automation/type", text=text)
+        return self.until("dirty after typing", lambda s: s["dirty"], timeout=4)
+
+    def save(self, timeout=8.0):
+        token = uuid.uuid4().hex[:8]
+        self.send("automation/save", id=token)
+        return self.wait("automation.saved", lambda e: e.get("id") == token, timeout)["outcome"]
+
+
+S20 = {"name": "s20", "localRoot": "/Volumes/dev", "remoteRoot": "/home/marko/dev",
+       "mountURL": "smb://marko@100.64.0.20/dev", "sshHost": "s20-raw"}
+
+
+class Server:
+    """Acts as an agent on s20: writes files there over ssh, in a folder of its own."""
+
+    def __init__(self):
+        self.name = f"mdwatch-test-{os.getpid()}-{uuid.uuid4().hex[:6]}"
+        self.remote = f"/home/marko/dev/s20_shared/{self.name}"
+        self.local = f"/Volumes/dev/s20_shared/{self.name}"
+        self.sh(f"mkdir -p '{self.remote}'")
+
+    @staticmethod
+    def reachable():
+        return subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "s20-raw", "true"],
+                              capture_output=True).returncode == 0
+
+    def sh(self, command):
+        out = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ControlMaster=auto",
+                              "-o", f"ControlPath={os.path.expanduser('~/Library/Caches/MDWatch')}/smoke-%C",
+                              "-o", "ControlPersist=60", "s20-raw", command], capture_output=True, text=True)
+        if out.returncode != 0:
+            raise Failure(f"ssh failed: {out.stderr.strip()}")
+        return out.stdout
+
+    def path(self, name):
+        """This Mac's name for a file in the test folder."""
+        return f"{self.local}/{name}"
+
+    def write(self, name, text):
+        """In place, the way `>` does it."""
+        self.sh(f"cat > '{self.remote}/{name}' <<'MDW_EOF'\n{text}MDW_EOF")
+
+    def replace(self, name, text):
+        """By rename, the way most editors save."""
+        self.sh(f"cat > '{self.remote}/.tmp-{name}' <<'MDW_EOF'\n{text}MDW_EOF\nmv '{self.remote}/.tmp-{name}' '{self.remote}/{name}'")
+
+    def read(self, name):
+        return self.sh(f"cat '{self.remote}/{name}'")
+
+    def delete(self, name):
+        self.sh(f"rm -f '{self.remote}/{name}'")
+
+    def listing(self):
+        return self.sh(f"ls -A '{self.remote}'").split()
+
+    def close(self):
+        self.sh(f"rm -rf '{self.remote}'")
 
 
 def real_library_layout():

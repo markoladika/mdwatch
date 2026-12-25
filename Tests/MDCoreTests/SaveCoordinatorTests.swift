@@ -157,6 +157,32 @@ final class SaveCoordinatorTests: XCTestCase {
         XCTAssertEqual(r.outcomes, [.saved])
     }
 
+    /// Found by 20 saves in a row on s20: the monitor notices save N, the read it starts
+    /// is slow, save N+1 lands meanwhile, and the read comes back with save N's text.
+    /// Acting on it put old text back over new and dropped what was typed.
+    func testAStaleReadThatArrivesAfterANewerSaveDoesNotPutOldTextBack() {
+        let r = rig()
+        r.editorText = "save 1"
+        r.save()
+
+        r.fs.hold = true
+        r.model.diskChanged()                 // the monitor noticed save 1; its read is in flight
+        r.fs.hold = false
+
+        r.model.markDirty()
+        r.editorText = "save 2"
+        r.save()                              // save 2 lands while that read is still out
+        let afterSave = r.events.count
+
+        r.fs.staleOnce[r.model.currentURL!] = "save 1"   // what the slow read saw
+        r.fs.release()
+
+        XCTAssertFalse(r.events.dropFirst(afterSave).contains(.reloadedFromDisk("save 1")),
+                       "old text was put back")
+        XCTAssertEqual(r.model.synced?.text, "save 2")
+        XCTAssertNil(r.model.conflict)
+    }
+
     func testTheEncodingTheFileWasReadWithIsKept() {
         let r = Rig()
         r.fs.files[url] = "caf\u{E9}"

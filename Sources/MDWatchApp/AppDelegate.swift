@@ -71,6 +71,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var pendingOpen: [URL] = []
     /// Files this app wrote a moment ago; their change notice is our own.
     var savedByUs: [String: Date] = [:]
+    /// True while a switch is waiting for a save to land. A second request in that time
+    /// is dropped: several paths both select a row AND ask for the document, and asking
+    /// twice would raise the unsaved-changes prompt twice.
+    var isLeaving = false
 
     // MARK: - Launch
 
@@ -312,16 +316,11 @@ extension AppDelegate: NSWindowDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         // Unsaved work is saved, and the save has LANDED, before the process goes away.
-        var answeredInline: Bool?
-        var returned = false
-        leaveDocument(then: {
-            if returned { NSApp.reply(toApplicationShouldTerminate: true) } else { answeredInline = true }
-        }, cancelled: {
-            if returned { NSApp.reply(toApplicationShouldTerminate: false) } else { answeredInline = false }
-        })
-        returned = true
-        if let answeredInline { return answeredInline ? .terminateNow : .terminateCancel }
-        return .terminateLater
+        //
+        // Not `.terminateLater`: while AppKit waits in that state the web view's answer
+        // with the text never arrives (measured — the app sat there). So a quit that has
+        // to save is cancelled, and asked for again once the bytes are on disk.
+        leaveDocumentNow { NSApp.terminate(nil) } ? .terminateNow : .terminateCancel
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { true }
@@ -329,7 +328,11 @@ extension AppDelegate: NSWindowDelegate {
     /// True when it is fine to go right now; otherwise `proceed` runs once it is.
     private func leaveDocumentNow(_ proceed: @escaping () -> Void) -> Bool {
         var inline = false, returned = false
-        leaveDocument(then: { if returned { proceed() } else { inline = true } }, cancelled: {})
+        leaveDocument(then: { [weak self] in
+            // The user chose Discard: the edits are let go, so the second ask passes.
+            self?.document.markClean()
+            if returned { proceed() } else { inline = true }
+        }, cancelled: {})
         returned = true
         return inline
     }

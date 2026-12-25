@@ -88,6 +88,7 @@ public final class DocumentModel {
             guard url == self.currentURL else { return }
             switch result {
             case .success(let contents):
+                self.epoch += 1
                 self.synced = contents
                 self.lastModified = contents.modified
                 self.lastWriter = .unknown
@@ -127,11 +128,32 @@ public final class DocumentModel {
     /// Something reported that the open file may have changed. Reads it and decides.
     public func diskChanged() {
         guard let url = currentURL else { return }
+        let asked = epoch
         fs.run({ [fs] in try fs.read(url) }) { [weak self] result in
-            guard let self, url == self.currentURL,
-                  case .success(let disk) = result else { return }   // gone or unreadable: the sidebar says so
+            guard let self, url == self.currentURL else { return }
+            // The read took a while, and in that while this app saved or reloaded. What
+            // came back may be the text from BEFORE that — acting on it would put old
+            // text back over new. Ask again instead.
+            guard asked == self.epoch, self.textBeingWritten == nil else {
+                self.recheckWhenSettled = true
+                if self.textBeingWritten == nil { self.settled() }
+                return
+            }
+            guard case .success(let disk) = result else { return }   // gone or unreadable: the sidebar says so
             self.reconcile(with: disk)
         }
+    }
+
+    /// Bumped whenever what we hold as "on disk" changes: a load, a save, a reload.
+    private var epoch = 0
+    private var recheckWhenSettled = false
+
+    /// A save has ended, one way or another. A change notice that arrived during it gets
+    /// its answer now.
+    func settled() {
+        guard recheckWhenSettled else { return }
+        recheckWhenSettled = false
+        diskChanged()
     }
 
     func reconcile(with disk: FileContents) {
@@ -142,6 +164,7 @@ public final class DocumentModel {
         lastWriter = .external
 
         guard isDirty else {
+            epoch += 1
             synced = disk
             onEvent?(.reloadedFromDisk(disk.text))
             return
@@ -158,6 +181,7 @@ public final class DocumentModel {
     public func takeTheirs() {
         guard let conflict, conflict.url == currentURL else { return }
         self.conflict = nil
+        epoch += 1
         synced = conflict.theirs
         isDirty = false
         onEvent?(.conflictCleared)
@@ -176,6 +200,7 @@ public final class DocumentModel {
     // MARK: Used by SaveCoordinator
 
     func didSave(_ text: String, modified: Date?) {
+        epoch += 1
         synced = FileContents(text: text, modified: modified, encoding: synced?.encoding ?? FileContents.utf8)
         lastModified = modified ?? Date()
         lastWriter = .you

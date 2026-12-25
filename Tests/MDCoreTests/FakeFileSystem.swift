@@ -16,7 +16,12 @@ final class FakeFileSystem: FileSystemPort {
     struct Missing: Error {}
     struct WriteFailed: Error {}
 
+    /// What the NEXT read of a file returns, once — a read that started before a later
+    /// write and comes back with the earlier text.
+    var staleOnce: [URL: String] = [:]
+
     func read(_ url: URL) throws -> FileContents {
+        if let stale = staleOnce.removeValue(forKey: url) { return FileContents(text: stale) }
         guard let text = files[url] else { throw Missing() }
         return FileContents(text: text, modified: modified[url], encoding: encodings[url] ?? FileContents.utf8)
     }

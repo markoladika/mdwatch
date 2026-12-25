@@ -71,6 +71,7 @@ public final class SaveCoordinator {
             self.trip = nil
             let stillOpen = (trip.url == self.document.currentURL)
             if stillOpen { self.document.textBeingWritten = nil }
+            defer { if stillOpen { self.document.settled() } }
 
             let outcome: SaveOutcome
             switch result {
