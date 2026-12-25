@@ -46,6 +46,8 @@ extension AppDelegate {
             if let path = query["path"] { handleHome("open", path) } else { goHome() }
         case "clipboard":
             openFromClipboard()
+        case "settings":
+            openSettings()
         case "type":
             bridge.automation("automationType", query["text"] ?? "")
         case "save":

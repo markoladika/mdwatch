@@ -56,6 +56,10 @@ public final class SidebarViewController: NSViewController,
         outline = NSOutlineView()
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("main"))
         column.width = 220
+        // The one column is as wide as the sidebar, whatever the sidebar's width: a fixed
+        // width put the buttons at a row's trailing edge half outside the visible part.
+        column.resizingMask = .autoresizingMask
+        outline.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         outline.addTableColumn(column)
         outline.outlineTableColumn = column
         outline.headerView = nil
@@ -91,6 +95,11 @@ public final class SidebarViewController: NSViewController,
             addContainer.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -6),
         ])
         view = container
+    }
+
+    public override func viewDidLayout() {
+        super.viewDidLayout()
+        outline.sizeLastColumnToFit()
     }
 
     public override func viewDidAppear() {

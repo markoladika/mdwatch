@@ -69,7 +69,8 @@ extension AppDelegate {
                                   .init("takeTheirs", "Take Theirs"),
                                   .init("keepMine", "Keep Mine", primary: true)],
                         theirs: conflict.theirs.text), as: .conflict)
-            toolbar.reflectSaveStatus(.failed)
+            // "Save failed" only when a save was actually tried and refused.
+            if conflict.reason == .changedBeforeSave { toolbar.reflectSaveStatus(.failed) }
             EventLog.emit("doc.conflict", ["path": conflict.url.path,
                                            "reason": conflict.reason == .changedBeforeSave ? "beforeSave" : "whileEditing"])
 
