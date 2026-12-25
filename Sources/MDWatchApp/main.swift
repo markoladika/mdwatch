@@ -11,6 +11,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // REQ-1722 — the identifier changed at v0.1.0; carry the old domain's settings
     // once, before anything reads them, or every container appears to have vanished.
     private let prefs: PreferencesAdapter = {
+        // An isolated settings domain, so a test run never reads or changes the real library.
+        if let suite = ProcessInfo.processInfo.environment["MDWATCH_DEFAULTS_SUITE"],
+           let defaults = UserDefaults(suiteName: suite) {
+            return PreferencesAdapter(defaults: defaults)
+        }
         let p = PreferencesAdapter()
         p.migrateIfNeeded(from: "local.marko.mdwatch")
         return p
@@ -180,6 +185,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         applySettings()
         updateTitle()
         NSApp.activate(ignoringOtherApps: true)
+
+        watchdog.start()
+        Automation.listen { [weak self] in self?.automate($0) }
+        // One runloop turn later: the window is up and the main thread is free again.
+        DispatchQueue.main.async { EventLog.emit("launch.ready", ["ms": EventLog.uptimeMs]) }
+    }
+
+    private let watchdog = MainThreadWatchdog()
+
+    /// The automation door (see Automation.swift). Refused unless enabled at launch.
+    private func automate(_ url: URL) {
+        guard Automation.isEnabled, let (action, query) = Automation.parse(url) else {
+            EventLog.emit("automation.refused", ["url": url.absoluteString])
+            return
+        }
+        switch action {
+        case "ping":
+            EventLog.emit("automation.pong", ["id": query["id"] ?? ""])
+        case "open":
+            openFromAnywhere(URL(fileURLWithPath: query["path"] ?? ""))
+        case "state":
+            EventLog.emit("automation.state", [
+                "id": query["id"] ?? "",
+                "document": document.currentURL?.path ?? "",
+                "dirty": document.isDirty,
+                "longestStallMs": watchdog.takeLongestStallMs(),
+            ])
+        case "quit":
+            NSApp.terminate(nil)
+        default:
+            EventLog.emit("automation.refused", ["action": action])
+        }
     }
 
     private var appearanceObserver: NSKeyValueObservation?
@@ -270,6 +307,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         switch event {
         case .load(let markdown):
             editor.load(markdown)
+            EventLog.emit("open.done", ["path": document.currentURL?.path ?? "", "bytes": markdown.utf8.count])
         case .clear:
             editor.clear()
         case .reloadedFromDisk(let markdown, let discarded):
@@ -292,8 +330,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // Cmd-S nor autosave reached disk.
             editor.requestContent()
         case .saved:
+            EventLog.emit("save.done", ["path": document.currentURL?.path ?? ""])
             toolbar.reflectSaveStatus(.saved)       // REQ-126
         case .failed(let message):
+            EventLog.emit("failed", ["message": message])
             toolbar.reflectSaveStatus(.failed)      // REQ-126
             dialogs.presentError(message)
         }
@@ -397,6 +437,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let url {
             status.clearRefreshed(url)      // opening it IS the acknowledgement (REQ-1513)
             recents.record(url)             // REQ-118
+            EventLog.emit("open.start", ["path": url.path])
             // REQ-131 — always attempt the open. The missing-file cache marks rows in
             // the sidebar; it must NEVER decide whether a file can be opened. One stale
             // sweep during a slow reconnect used to make a perfectly good file
@@ -576,6 +617,8 @@ extension AppDelegate: NSWindowDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ app: NSApplication) -> Bool { true }
 }
 
+Diagnostics.install()
+EventLog.emit("launch.start")
 let app = NSApplication.shared
 app.setActivationPolicy(.regular)
 let delegate = AppDelegate()
