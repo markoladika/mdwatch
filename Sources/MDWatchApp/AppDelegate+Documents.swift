@@ -198,7 +198,7 @@ extension AppDelegate {
             if let url {
                 self.status.clearRefreshed(url)      // opening it IS the acknowledgement (REQ-1513)
                 self.recents.record(url)             // REQ-118
-                NSDocumentController.shared.noteNewRecentDocumentURL(url)   // the Dock menu, Recent Items
+                self.noteRecentDocument(url)
                 EventLog.emit("open.start", ["path": url.path])
                 self.document.open(url)
             } else {
@@ -212,6 +212,18 @@ extension AppDelegate {
             self.isLeaving = false
             self.sidebar.reselect(self.previousSelection)
         })
+    }
+
+    /// Lists the file under the Dock menu and Recent Items — for files on this Mac's own
+    /// disk only.
+    ///
+    /// Noting a recent document makes macOS stamp the file with a "last used" attribute.
+    /// On a network share that attribute becomes a `._name` side file on the server
+    /// (measured: `._doc.md` appeared on s20 the moment this was added), and reaching the
+    /// file through the mount is the slow path everything else here avoids.
+    func noteRecentDocument(_ url: URL) {
+        guard !VolumePath.isOnAVolume(url), locations.location(holding: url.path) == nil else { return }
+        NSDocumentController.shared.noteNewRecentDocumentURL(url)
     }
 
     // MARK: - Leaving a document — REQ-110

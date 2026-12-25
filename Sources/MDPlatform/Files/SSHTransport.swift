@@ -79,6 +79,18 @@ final class SSHTransport: FileTransport {
                         if len(hits)>=r["limit"]: break
                 if len(hits)>=r["limit"]: break
             o={"paths":hits}
+        elif op=="index":
+            import zlib
+            root=r["root"]
+            skip=set(r.get("skip",[]))
+            ext=tuple(r["extensions"])
+            names=[]
+            for d,ds,fs in os.walk(root):
+                ds[:]=[x for x in ds if not x.startswith(".") and x not in skip]
+                for n in fs:
+                    if not n.startswith(".") and n.lower().endswith(ext): names.append(os.path.join(d,n)[len(root)+1:])
+            c=zlib.compressobj(9,zlib.DEFLATED,-15)
+            o={"index":base64.b64encode(c.compress("\n".join(names).encode())+c.flush()).decode()}
         elif op=="share":
             import subprocess
             t=subprocess.run(["testparm","-s","--section-name",r["name"]],capture_output=True,text=True).stdout
@@ -152,9 +164,28 @@ final class SSHTransport: FileTransport {
     func find(_ query: String, under root: String, extensions: [String], limit: Int) throws -> [String] {
         let reply = try call(["op": "find", "root": root, "query": query, "limit": limit,
                               "extensions": extensions.map { "." + $0 },
-                              "skip": ["node_modules", "_worktrees", "venv", "dist", "build", "target", "logs"]])
+                              "skip": Self.skippedFolders])
         return (reply["paths"] as? [String]) ?? []
     }
+
+    /// Every file with one of `extensions` under `root`, as full paths.
+    ///
+    /// Sent relative to the root and compressed: the plain list was 950 KB for 9,300 files,
+    /// which took over ten seconds on a slow link and starved every other call meanwhile.
+    ///
+    /// `inBackground` runs it at the lowest priority on that machine. Nobody is waiting
+    /// for a background refresh, and on a busy machine a walk of ten thousand folders at
+    /// normal priority slowed the user's own opens and saves to three seconds (measured).
+    func index(under root: String, extensions: [String], inBackground: Bool = false) throws -> [String] {
+        let reply = try call(["op": "index", "root": root, "extensions": extensions.map { "." + $0 },
+                              "skip": Self.skippedFolders], lowPriority: inBackground)
+        guard let b64 = reply["index"] as? String, let packed = Data(base64Encoded: b64) else { return [] }
+        let raw = packed.isEmpty ? Data() : try (packed as NSData).decompressed(using: .zlib) as Data
+        return (String(data: raw, encoding: .utf8) ?? "")
+            .split(separator: "\n").map { root + "/" + $0 }
+    }
+
+    private static let skippedFolders = ["node_modules", "_worktrees", "venv", "dist", "build", "target", "logs"]
 
     /// The folder a file share of this name serves on that machine, or nil when it has none.
     func sharePath(_ share: String) throws -> String? {
@@ -168,7 +199,7 @@ final class SSHTransport: FileTransport {
     /// with an error. The caller may fall back to another way in.
     struct Unreachable: Error { let detail: String }
 
-    private func call(_ request: [String: Any]) throws -> [String: Any] {
+    private func call(_ request: [String: Any], lowPriority: Bool = false) throws -> [String: Any] {
         let process = Process()
         process.executableURL = URL.file("/usr/bin/ssh")
         process.arguments = [
@@ -181,7 +212,7 @@ final class SSHTransport: FileTransport {
             "-o", "ControlPath=\(controlPath)",
             "-o", "ControlPersist=300",
             host,
-            "python3 -c '\(Self.helper)'",
+            (lowPriority ? "nice -n 19 " : "") + "python3 -c '\(Self.helper)'",
         ]
         let input = Pipe(), output = Pipe(), errors = Pipe()
         process.standardInput = input

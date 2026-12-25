@@ -64,6 +64,10 @@ public final class DocumentModel {
     /// Set while the disk and the editor disagree and the user has not chosen.
     public internal(set) var conflict: Conflict?
 
+    /// The text of the last save that did not report success. If the disk later turns out
+    /// to hold it, that save landed late.
+    var lastSentText: String?
+
     /// Text a save is writing right now. A change notice that matches it is our own
     /// write arriving, not someone else's (REQ-125).
     var textBeingWritten: String?
@@ -160,6 +164,16 @@ public final class DocumentModel {
         // Our own write, or a no-op touch (REQ-203, REQ-125).
         if disk.text == synced?.text || disk.text == textBeingWritten { return }
 
+        // A save that was reported as failed because it did not answer in time, and then
+        // landed after all. The disk holds exactly what was sent: that is a save, not
+        // someone else's change — and certainly not a conflict with our own text.
+        if let sent = lastSentText, disk.text == sent {
+            lastSentText = nil
+            didSave(sent, modified: disk.modified)
+            onEvent?(.saved)
+            return
+        }
+
         lastModified = disk.modified ?? Date()
         lastWriter = .external
 
@@ -201,6 +215,7 @@ public final class DocumentModel {
 
     func didSave(_ text: String, modified: Date?) {
         epoch += 1
+        lastSentText = nil
         synced = FileContents(text: text, modified: modified, encoding: synced?.encoding ?? FileContents.utf8)
         lastModified = modified ?? Date()
         lastWriter = .you

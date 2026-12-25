@@ -13,6 +13,9 @@ public final class FileSystemAdapter: FileSystemPort {
     private var remotes: [String: SSHTransport] = [:]
     /// Hosts that did not answer, and when to try them again.
     private var unreachableUntil: [String: Date] = [:]
+    /// Each remote machine's Markdown files, as last listed (see `find`).
+    private var remoteIndex: [String: (paths: [String], fetched: Date)] = [:]
+    private var refreshing: Set<String> = []
 
     private let work = DispatchQueue(label: "app.mdwatch.files", qos: .userInitiated, attributes: .concurrent)
     /// Calls that passed their deadline and have still not returned. Each holds a thread.
@@ -150,13 +153,75 @@ public final class FileSystemAdapter: FileSystemPort {
     }
 
     /// Files on a remote machine whose path contains `query`, as this Mac's paths.
+    ///
+    /// Answered from a list of that machine's Markdown files kept in memory. Listing a
+    /// machine takes about 1.5 s when it is idle and 3–4 s when it is busy (measured with a
+    /// load average of 20), and every search should not pay that. The list is fetched the
+    /// first time a search needs it — never at launch, where it slowed the user's first
+    /// opens — refreshed in the background when it is older than two minutes, and fetched
+    /// again at once when it has no answer, so a file made a moment ago is still found.
     public func find(_ query: String, in location: Location, limit: Int = 30) -> [URL] {
         dispatchPrecondition(condition: .notOnQueue(.main))
+        guard let host = location.sshHost, location.remoteRoot != nil else { return [] }
+        let wanted = query.lowercased()
+        func search(_ paths: [String]) -> [URL] {
+            Array(paths.lazy.filter { $0.lowercased().contains(wanted) }.prefix(limit))
+                .compactMap { location.localPath(forRemote: $0) }.map { URL.file($0) }
+        }
+
+        lock.lock()
+        let cached = remoteIndex[host]
+        lock.unlock()
+
+        if let cached {
+            let hits = search(cached.paths)
+            let age = Date().timeIntervalSince(cached.fetched)
+            if !hits.isEmpty {
+                if age > Self.indexLifetime { refreshIndexInBackground(of: location) }
+                return hits
+            }
+            if age < 5 { return [] }             // just fetched: it really is not there
+        }
+        return search(fetchIndex(of: location))
+    }
+
+    private static let indexLifetime: TimeInterval = 120
+
+    /// One listing of a machine at a time. A search that arrives while one is under way
+    /// waits for it and uses its answer, rather than asking the machine the same thing twice.
+    private let indexing = NSLock()
+
+    @discardableResult
+    private func fetchIndex(of location: Location, inBackground: Bool = false) -> [String] {
+        let asked = Date()
+        indexing.lock(); defer { indexing.unlock() }
+        if let host = location.sshHost {
+            lock.lock()
+            let fresh = remoteIndex[host].flatMap { $0.fetched >= asked ? $0.paths : nil }
+            lock.unlock()
+            if let fresh { return fresh }         // fetched while this call waited
+        }
+        let started = Date()
         guard let host = location.sshHost, let root = location.remoteRoot,
               let ssh = route(location.localRoot).transport as? SSHTransport, ssh.host == host,
-              let hits = try? ssh.find(query, under: root, extensions: FileTypes.markdown, limit: limit)
+              let paths = try? ssh.index(under: root, extensions: FileTypes.markdown, inBackground: inBackground)
         else { return [] }
-        return hits.compactMap { location.localPath(forRemote: $0) }.map { URL.file($0) }
+        EventLog.emit("remote.index", ["host": host, "files": paths.count,
+                                       "ms": Int(Date().timeIntervalSince(started) * 1000)])
+        lock.lock()
+        remoteIndex[host] = (paths, Date())
+        refreshing.remove(host)
+        lock.unlock()
+        return paths
+    }
+
+    private func refreshIndexInBackground(of location: Location) {
+        guard let host = location.sshHost else { return }
+        lock.lock()
+        let already = !refreshing.insert(host).inserted
+        lock.unlock()
+        guard !already else { return }
+        work.async { self.fetchIndex(of: location, inBackground: true) }
     }
 
     /// A transport to `host`, for asking the machine about itself.

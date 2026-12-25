@@ -16,8 +16,8 @@ public struct ResolveProbeAdapter: ResolveProbe {
         fs.find(fragment, in: location)
     }
 
-    /// Spotlight by file name. Given two seconds; an index that is busy answers nothing
-    /// rather than holding everything else up.
+    /// Spotlight by file name. Given one second; an index that is busy answers nothing
+    /// rather than holding everything else up — the strategies after it are waiting.
     public func spotlight(named name: String) -> [URL] {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/mdfind", isDirectory: false)
@@ -26,7 +26,7 @@ public struct ResolveProbeAdapter: ResolveProbe {
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
         guard (try? process.run()) != nil else { return [] }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 2) { if process.isRunning { process.terminate() } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 1) { if process.isRunning { process.terminate() } }
         let data = output.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
 

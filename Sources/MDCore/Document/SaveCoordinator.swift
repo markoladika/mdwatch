@@ -85,6 +85,7 @@ public final class SaveCoordinator {
                 }
                 outcome = .conflict
             case .failure(let error):
+                if stillOpen { self.document.lastSentText = text }
                 let why = DocumentModel.describe(error)
                 self.document.onEvent?(.failed(.cannotSave(trip.url, why)))
                 outcome = .failed(why)

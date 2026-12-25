@@ -100,6 +100,46 @@ final class SSHTransportTests: XCTestCase {
                        [remoteDir + "/plans/deep/UNIQUE-NAME.md"])
     }
 
+    /// The search behind "paste half a path": answered from a kept list, so it does not
+    /// wait on a busy server — yet a file made a moment ago is still found.
+    func testSearchIsAnsweredFromAKeptListAndStillFindsANewFile() throws {
+        let fs = FileSystemAdapter()
+        let location = Location(name: "s20", localRoot: "/Volumes/dev", remoteRoot: "/home/marko/dev", sshHost: Self.host)
+        fs.setLocations([location])
+        let name = "KEPT-LIST-\(Int.random(in: 0..<1_000_000)).md"
+        _ = try ssh.write("x", encoding: FileContents.utf8, to: remoteDir + "/" + name)
+
+        let first = offMain(fs, deadline: 30) { fs.find(name, in: location) }
+        XCTAssertEqual(try first.get().map(\.lastPathComponent), [name])
+
+        let started = Date()
+        let again = offMain(fs, deadline: 30) { fs.find(name, in: location) }
+        XCTAssertEqual(try again.get().count, 1)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 0.3, "the second search must not walk the server again")
+
+        // made after the list was fetched: one more walk finds it
+        let newer = "NEWER-\(Int.random(in: 0..<1_000_000)).md"
+        Thread.sleep(forTimeInterval: 5.2)
+        _ = try ssh.write("y", encoding: FileContents.utf8, to: remoteDir + "/" + newer)
+        XCTAssertEqual(try offMain(fs, deadline: 30) { fs.find(newer, in: location) }.get().map(\.lastPathComponent), [newer])
+    }
+
+    func testTheIndexListsMarkdownUnderARootAndArrivesQuickly() throws {
+        try ssh.createDirectory(at: remoteDir + "/a/b")
+        try ssh.createDirectory(at: remoteDir + "/node_modules/x")
+        for path in ["/one.md", "/a/two.markdown", "/a/b/three.md", "/a/skip.png", "/node_modules/x/no.md", "/.hidden.md"] {
+            _ = try ssh.write("x", encoding: FileContents.utf8, to: remoteDir + path)
+        }
+        XCTAssertEqual(Set(try ssh.index(under: remoteDir, extensions: FileTypes.markdown)),
+                       [remoteDir + "/one.md", remoteDir + "/a/two.markdown", remoteDir + "/a/b/three.md"])
+
+        // the real thing: thousands of files, and it must not take the line for ten seconds
+        let started = Date()
+        let all = try ssh.index(under: "/home/marko/dev", extensions: FileTypes.markdown)
+        XCTAssertGreaterThan(all.count, 1000)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 5, "\(all.count) files")
+    }
+
     func testListMoveDelete() throws {
         _ = try ssh.write("x", encoding: FileContents.utf8, to: remoteDir + "/a.md")
         XCTAssertEqual(try ssh.contents(of: remoteDir), [remoteDir + "/a.md"])

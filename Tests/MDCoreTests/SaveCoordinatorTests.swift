@@ -183,6 +183,35 @@ final class SaveCoordinatorTests: XCTestCase {
         XCTAssertNil(r.model.conflict)
     }
 
+    /// Found on a slow link to s20: the save did not answer within its deadline and was
+    /// reported as failed, then the bytes landed. The app read its own text back as
+    /// "changed on disk while you have unsaved edits".
+    func testASaveThatTimedOutAndThenLandedIsASaveNotAConflict() {
+        let r = rig()
+        r.fs.failNextRun = FileSystemError.timedOut
+        r.save()
+        guard case .failed? = r.outcomes.first else { return XCTFail("\(r.outcomes)") }
+        XCTAssertTrue(r.model.isDirty)
+
+        r.fs.files[r.model.currentURL!] = "edited"          // the write lands after all
+        r.model.diskChanged()
+
+        XCTAssertNil(r.model.conflict)
+        XCTAssertFalse(r.model.isDirty)
+        XCTAssertEqual(r.model.synced?.text, "edited")
+        XCTAssertEqual(r.events.last, .saved)
+    }
+
+    func testAfterATimedOutSaveSomeoneElsesChangeIsStillAConflict() {
+        let r = rig()
+        r.fs.failNextRun = FileSystemError.timedOut
+        r.save()
+        r.fs.files[r.model.currentURL!] = "an agent wrote this instead"
+        r.model.diskChanged()
+        XCTAssertEqual(r.model.conflict?.theirs.text, "an agent wrote this instead")
+        XCTAssertTrue(r.model.isDirty)
+    }
+
     func testTheEncodingTheFileWasReadWithIsKept() {
         let r = Rig()
         r.fs.files[url] = "caf\u{E9}"
