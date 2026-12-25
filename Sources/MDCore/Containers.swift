@@ -13,14 +13,40 @@ public struct Container: Codable, Equatable, Identifiable {
     public var name: String
     /// Absolute paths. Order is the user's.
     public var paths: [String]
+    /// Folders bound to this container: a file opened from one of them lands here without
+    /// asking ("Always open files from this folder here").
+    public var folders: [String]
 
-    public init(id: UUID = UUID(), name: String, paths: [String] = []) {
+    public init(id: UUID = UUID(), name: String, paths: [String] = [], folders: [String] = []) {
         self.id = id
         self.name = name
         self.paths = paths
+        self.folders = folders
+    }
+
+    /// Containers saved before folders existed have none.
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(UUID.self, forKey: .id)
+        name = try values.decode(String.self, forKey: .name)
+        paths = try values.decode([String].self, forKey: .paths)
+        folders = try values.decodeIfPresent([String].self, forKey: .folders) ?? []
     }
 
     public var urls: [URL] { paths.map { URL.file($0) } }
+
+    /// The folders this container's files live in, most files first — where its
+    /// neighbours are looked for.
+    public var fileFolders: [String] {
+        var count: [String: Int] = [:]
+        var order: [String] = []
+        for path in paths {
+            let folder = (path as NSString).deletingLastPathComponent
+            if count[folder] == nil { order.append(folder) }
+            count[folder, default: 0] += 1
+        }
+        return order.sorted { count[$0]! > count[$1]! }
+    }
 }
 
 public final class ContainerStore {
@@ -131,6 +157,15 @@ public final class ContainerStore {
         }
         if added > 0 { persist() }
         return added
+    }
+
+    /// "Always open files from this folder here", on or off.
+    public func setBound(_ bound: Bool, folder: String, to id: UUID) {
+        guard let i = index(of: id) else { return }
+        // A folder answers to one container: binding it here unbinds it elsewhere.
+        for j in containers.indices { containers[j].folders.removeAll { $0 == folder } }
+        if bound { containers[i].folders.append(folder) }
+        persist()
     }
 
     /// Removes from the list only — never from disk (REQ-106).

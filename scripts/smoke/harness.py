@@ -7,7 +7,8 @@ stderr as `@mdw {json}` lines.
 import json, os, queue, shutil, subprocess, tempfile, threading, time, urllib.parse, uuid
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-BINARY = os.path.join(ROOT, "build", "MDWatch.app", "Contents", "MacOS", "MDWatch")
+BUNDLE = os.path.join(ROOT, "build", "MDWatch.app")
+BINARY = os.path.join(BUNDLE, "Contents", "MacOS", "MDWatch")
 
 
 class Failure(AssertionError):
@@ -47,8 +48,14 @@ class Workspace:
 
 
 class App:
-    def __init__(self, containers=None, settings=None, automation=True, env=None, locations=None):
-        self.suite = "app.mdwatch.smoke." + uuid.uuid4().hex[:10]
+    def __init__(self, containers=None, settings=None, automation=True, env=None, locations=None,
+                 suite=None, cold=None):
+        # `suite`: reuse the settings a previous run left (a relaunch). `cold`: start the
+        # app the way the system does, by handing it this file or link.
+        self.suite = suite or ("app.mdwatch.smoke." + uuid.uuid4().hex[:10])
+        self._fresh = suite is None
+        self._cold = cold
+        self.keep = False
         self.events = []
         self._queue = queue.Queue()
         self._containers = containers or []
@@ -61,9 +68,10 @@ class App:
     # -- lifecycle
 
     def start(self):
-        stored = [{"id": str(uuid.uuid4()).upper(), "name": c["name"], "paths": c["paths"]}
-                  for c in self._containers]
-        self._write("containers", json.dumps(stored))
+        stored = [{"id": str(uuid.uuid4()).upper(), "name": c["name"], "paths": c["paths"],
+                   "folders": c.get("folders", [])} for c in self._containers]
+        if self._fresh:
+            self._write("containers", json.dumps(stored))
         if self._locations:
             self._write("locations", json.dumps([
                 dict({"id": str(uuid.uuid4()).upper(), "aliases": []}, **loc) for loc in self._locations]))
@@ -73,16 +81,43 @@ class App:
         if self._automation:
             env["MDWATCH_AUTOMATION"] = "1"
         self.started = time.time()
+        if self._cold:
+            return self._start_cold(env)
         self.process = subprocess.Popen([BINARY], stdin=subprocess.PIPE, stderr=subprocess.PIPE,
                                         stdout=subprocess.DEVNULL, env=env, text=True)
-        threading.Thread(target=self._pump, daemon=True).start()
+        threading.Thread(target=self._pump, args=(self.process.stderr,), daemon=True).start()
         return self
+
+    def _start_cold(self, env):
+        """Launch Services starts the app and hands it `cold`; its log goes to a file."""
+        self._log = tempfile.NamedTemporaryFile(prefix="mdw-smoke-", suffix=".log", delete=False).name
+        command = ["open", "-n", "-a", BUNDLE, "--stderr", self._log]
+        for key in ("MDWATCH_DEFAULTS_SUITE", "MDWATCH_AUTOMATION"):
+            if key in env:
+                command += ["--env", f"{key}={env[key]}"]
+        subprocess.run(command + [self._cold], check=True)
+        self.process = None
+
+        def tail():
+            with open(self._log) as log:
+                while True:
+                    line = log.readline()
+                    if not line:
+                        time.sleep(0.05)
+                        continue
+                    yield line
+        threading.Thread(target=self._pump, args=(tail(),), daemon=True).start()
+        return self
+
+    def hand(self, target):
+        """Hands the running app a file or a link, the way Finder or a click does."""
+        subprocess.run(["open", "-a", BUNDLE, target], check=True)
 
     def _write(self, key, value):
         subprocess.run(["defaults", "write", self.suite, key, "-string", value], check=True)
 
-    def _pump(self):
-        for line in self.process.stderr:
+    def _pump(self, lines):
+        for line in lines:
             if line.startswith("@mdw "):
                 try:
                     self._queue.put(json.loads(line[5:]))
@@ -93,6 +128,12 @@ class App:
         if self.process and self.process.poll() is None:
             self.process.kill()
             self.process.wait()
+        if self._cold:
+            subprocess.run(["pkill", "-f", f"{BINARY}"], capture_output=True)
+            if os.path.exists(self._log):
+                os.remove(self._log)
+        if self.keep:
+            return
         subprocess.run(["defaults", "delete", self.suite], capture_output=True)
         plist = os.path.expanduser(f"~/Library/Preferences/{self.suite}.plist")
         if os.path.exists(plist):
@@ -177,8 +218,20 @@ class App:
                 raise Failure(f"{what} not reached within {timeout}s (state: {shown})")
             time.sleep(every)
 
-    def open(self, path, timeout=8.0):
-        self.send("automation/open", path=path)
+    def library(self, timeout=3.0):
+        """Containers, their greyed neighbours, the preview, the locations."""
+        token = uuid.uuid4().hex[:8]
+        self.send("automation/library", id=token)
+        return self.wait("automation.library", lambda e: e.get("id") == token, timeout)
+
+    def container(self, name):
+        return next((c for c in self.library()["containers"] if c["name"] == name), None)
+
+    def open(self, text, timeout=8.0, lands=None):
+        """Opens whatever `text` means, through the app's one open route. `lands` is the
+        file it should end up showing, when that is not `text` itself."""
+        path = lands or text
+        self.send("automation/open", path=text)
         done = self.wait("open.done", lambda e: e["path"] == path, timeout)
         time.sleep(0.6)      # the editor settles for a moment after a load
         return done

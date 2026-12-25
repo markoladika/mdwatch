@@ -35,6 +35,13 @@ cp Resources/index.html \
 [ -f "Resources/AppIcon.icns" ] && cp Resources/AppIcon.icns "$RES/"   # REQ-403
 [ -f "Resources/MarkdownDoc.icns" ] && cp Resources/MarkdownDoc.icns "$RES/"   # REQ-1723
 
+# The `mdw` command, and the Finder toolbar button that makes a new file in the folder of
+# the front Finder window. Both only build a mdwatch:// link and hand it to the system.
+install -m 755 scripts/mdw "$RES/mdw"
+osacompile -o "$RES/New Markdown File.app" scripts/new-file-here.applescript 2>/dev/null \
+  && cp Resources/AppIcon.icns "$RES/New Markdown File.app/Contents/Resources/applet.icns" \
+  || echo "   (Finder toolbar button skipped: osacompile failed)"
+
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -51,6 +58,35 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
+
+  <!-- mdwatch://open?path=…&line=…  ·  mdwatch://new?dir=…
+       What a clicked link, the `mdw` command and the Finder button all send. -->
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key><string>app.mdwatch.MDWatch.link</string>
+      <key>CFBundleURLSchemes</key><array><string>mdwatch</string></array>
+    </dict>
+  </array>
+
+  <!-- Services menu: a path selected in any app, and a folder selected in Finder. -->
+  <key>NSServices</key>
+  <array>
+    <dict>
+      <key>NSMenuItem</key><dict><key>default</key><string>Open in MDWatch</string></dict>
+      <key>NSMessage</key><string>openTextService</string>
+      <key>NSPortName</key><string>$APP_NAME</string>
+      <key>NSSendTypes</key><array><string>public.utf8-plain-text</string><string>NSStringPboardType</string></array>
+    </dict>
+    <dict>
+      <key>NSMenuItem</key><dict><key>default</key><string>New Markdown File in MDWatch</string></dict>
+      <key>NSMessage</key><string>newFileService</string>
+      <key>NSPortName</key><string>$APP_NAME</string>
+      <key>NSSendFileTypes</key><array><string>public.folder</string></array>
+      <key>NSRequiredContext</key><dict><key>NSApplicationIdentifier</key><string>com.apple.finder</string></dict>
+    </dict>
+  </array>
+  <key>NSAppleEventsUsageDescription</key><string>The MDWatch Finder button asks Finder which folder its front window shows.</string>
 
   <!-- REQ-404 — double-clicking a Markdown file opens it here.
        Viewer, not Editor: MDWatch does not own these files, it reads them, and

@@ -159,6 +159,14 @@ public final class FileSystemAdapter: FileSystemPort {
         return hits.compactMap { location.localPath(forRemote: $0) }.map { URL.file($0) }
     }
 
+    /// A transport to `host`, for asking the machine about itself.
+    func transport(to host: String) -> SSHTransport {
+        lock.lock(); defer { lock.unlock() }
+        let transport = remotes[host] ?? SSHTransport(host: host, controlDirectory: controlDirectory)
+        remotes[host] = transport
+        return transport
+    }
+
     public func run<T>(deadline: TimeInterval,
                        _ work: @escaping () throws -> T,
                        completion: @escaping (Result<T, Error>) -> Void) {

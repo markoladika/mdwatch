@@ -62,6 +62,15 @@ SWIFT
   rm -rf "$TMP"
 fi
 
+# The `mdw` command: a link to the copy inside the app, so it updates with the app.
+mkdir -p "$HOME/.local/bin"
+ln -sf "$DEST/Contents/Resources/mdw" "$HOME/.local/bin/mdw"
+echo "==> mdw installed at ~/.local/bin/mdw"
+case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) echo "    Add ~/.local/bin to your PATH to use it.";; esac
+# Services ("Open in MDWatch", "New Markdown File in MDWatch") are read from the app at login;
+# this makes them appear now.
+/System/Library/CoreServices/pbs -update 2>/dev/null || true
+
 # Unregistering the build copy does not stick: macOS re-scans the directory and adds
 # it back, so a second MDWatch keeps appearing in Open With and can win the Markdown
 # handler race. The only reliable fix is for the bundle not to be there. It is a build

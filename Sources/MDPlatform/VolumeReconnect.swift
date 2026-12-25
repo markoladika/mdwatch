@@ -15,6 +15,9 @@ public final class VolumeReconnect {
 
     public init(preferences: PreferencesPort) { self.prefs = preferences }
 
+    /// Every mount seen so far: `/Volumes/dev` -> `//marko@host/dev|smbfs`.
+    public var sources: [String: String] { load() }
+
     // MARK: - Remembering
 
     /// Records the mount behind every tracked path that is currently reachable.

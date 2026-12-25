@@ -114,6 +114,59 @@ extension SidebarViewController {
         return true
     }
 
+    // MARK: - Greyed rows and the "always open here" switch
+
+    public func addNeighbours(_ urls: [URL], to containerID: UUID) {
+        guard store.add(urls, to: containerID) > 0 else { return }
+        reload()
+        if urls.count == 1 { mark(urls[0]) }
+    }
+
+    @objc func addClickedNeighbours() {
+        let nodes = clickedNeighbours
+        guard let containerID = nodes.first?.containerID else { return }
+        addNeighbours(nodes.filter { $0.containerID == containerID }.map(\.url), to: containerID)
+    }
+
+    /// The `+` on a greyed row.
+    @objc func addNeighbourButton(_ sender: NSButton) {
+        guard let path = sender.identifier?.rawValue else { return }
+        let url = URL.file(path)
+        guard let container = store.containers.first(where: { c in
+            tree.neighbourNodes(for: c).contains { $0.url == url }
+        }) else { return }
+        addNeighbours([url], to: container.id)
+    }
+
+    /// The pin on a container's header.
+    @objc func toggleAlwaysOpenHere(_ sender: NSButton) {
+        guard let id = sender.identifier.flatMap({ UUID(uuidString: $0.rawValue) }),
+              let container = store.container(id),
+              let folder = Neighbours.folders(of: container).first else { return }
+        store.setBound(!container.folders.contains(folder), folder: folder, to: id)
+        reload()
+    }
+
+    @objc func toggleAlwaysOpenHereMenu(_ sender: NSMenuItem) {
+        guard let folder = sender.representedObject as? String, let container = clickedContainer else { return }
+        store.setBound(sender.state == .off, folder: folder, to: container.id)
+        reload()
+    }
+
+    @objc func addPreviewToContainer(_ sender: NSMenuItem) {
+        guard let pair = sender.representedObject as? [String], pair.count == 2,
+              let id = UUID(uuidString: pair[1]) else { return }
+        addNeighbours([URL.file(pair[0])], to: id)
+    }
+
+    @objc func newContainerFromPreview() {
+        guard let url = (clickedItem as? PreviewNode)?.url else { return }
+        let folder = url.deletingLastPathComponent()
+        let container = store.createContainer(named: folder.lastPathComponent)
+        if settings.bindNewContainers { store.setBound(true, folder: folder.path, to: container.id) }
+        addNeighbours([url], to: container.id)
+    }
+
     @objc func removeClickedFile() {
         guard let node = clickedFile else { return }
         store.remove(node.url, from: node.containerID)
@@ -121,15 +174,19 @@ extension SidebarViewController {
         onSelect?(nil)
     }
 
+    private var clickedURL: URL? {
+        clickedFile?.url ?? (clickedItem as? NeighbourNode)?.url ?? (clickedItem as? PreviewNode)?.url
+    }
+
     @objc func copyClickedPath() {
-        guard let node = clickedFile else { return }
+        guard let url = clickedURL else { return }
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(node.url.path, forType: .string)
+        NSPasteboard.general.setString(url.path, forType: .string)
     }
 
     @objc func revealClickedFile() {
-        guard let node = clickedFile else { return }
-        NSWorkspace.shared.activateFileViewerSelecting([node.url])
+        guard let url = clickedURL else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
     // MARK: - REQ-117 — delete from disk
@@ -194,7 +251,11 @@ extension SidebarViewController {
         guard let typed = TextPrompt.ask(title: "Rename file", message: url.path,
                                          initial: RenameFile.editableTitle(for: url))
         else { return }
+        rename(url, to: typed, in: containerID)
+    }
 
+    /// Renames the file on disk and in its container. `then` gets the new location.
+    public func rename(_ url: URL, to typed: String, in containerID: UUID, then: ((URL) -> Void)? = nil) {
         fileSystem.run({ [fileSystem] () throws -> Result<URL, RenameFile.Failure> in
             let decided = RenameFile.destination(for: url, newName: typed, exists: fileSystem.exists)
             // Move first, then update the store. The other order leaves a container
@@ -214,7 +275,7 @@ extension SidebarViewController {
                 self.status.forget(url)
                 self.store.replacePath(url, with: destination, in: containerID)
                 self.reload()
-                self.select(destination)
+                if let then { then(destination) } else { self.select(destination) }
             }
         }
     }

@@ -14,6 +14,8 @@ extension AppDelegate {
         case cannotRead(URL)
         case conflict
         case saveFailed
+        /// "Name this file …?" for a still-untitled file that now has a heading.
+        case nameOffer(URL, String)
     }
 
     func show(_ banner: Banner?, as strip: Strip) {
@@ -37,6 +39,16 @@ extension AppDelegate {
             show(nil, as: .none)
             editor.load(markdown)
             EventLog.emit("open.done", ["path": document.currentURL?.path ?? "", "bytes": markdown.utf8.count])
+            if let line = pendingLine {
+                pendingLine = nil
+                editor.revealLine(line)
+                EventLog.emit("open.line", ["line": line])
+            }
+            if focusWhenLoaded {
+                focusWhenLoaded = false
+                window.makeFirstResponder(bridge.webView)
+                editor.focusDocument()
+            }
 
         case .clear:
             show(nil, as: .none)
@@ -79,6 +91,7 @@ extension AppDelegate {
             toolbar.reflectSaveStatus(.saved)
             editor.saveCommitted()
             if strip == .saveFailed { show(nil, as: .none) }
+            offerNameForUntitled()
 
         case .failed(.cannotRead(let url, let why)):
             editor.clear()
@@ -111,6 +124,9 @@ extension AppDelegate {
             show(nil, as: .none)
         case ("takeTheirs", .conflict):
             document.takeTheirs()
+        case ("rename", .nameOffer(let url, let name)):
+            show(nil, as: .none)
+            renameOpenDocument(url, to: name)
         case ("keepMine", .conflict):
             // After a refused save, "mine" means: now write it.
             let saveNow = document.conflict?.reason == .changedBeforeSave
@@ -150,7 +166,7 @@ extension AppDelegate {
     /// The user added, removed or renamed something in the sidebar.
     func libraryEdited() {
         // REQ-1622 — if the open file is no longer in any container, close it.
-        if let open = document.currentURL,
+        if let open = document.currentURL, open != previewURL,
            !store.containers.contains(where: { $0.paths.contains(open.path) }) {
             document.close()
             previousSelection = nil
@@ -159,39 +175,7 @@ extension AppDelegate {
         startWatchingLibrary()
     }
 
-    // MARK: - Opening
-
-    /// Double-clicked in Finder, dropped on the Dock icon, or `open -a MDWatch file.md`.
-    func application(_ sender: NSApplication, open urls: [URL]) {
-        let supported = FileTypes.filter(urls)          // REQ-109
-        guard !supported.isEmpty else { return }
-        // Launching BY opening a file calls this before the window exists.
-        guard window != nil else { pendingOpen.append(contentsOf: supported); return }
-        openNow(supported)
-    }
-
-    func openNow(_ supported: [URL]) {
-        guard let first = supported.first else { return }
-        let target = store.containers.first?.id ?? store.createContainer(named: "Opened").id
-        _ = store.add(supported, to: target)
-        sidebar.reload()
-        sidebar.select(first)
-        NSApp.activate(ignoringOtherApps: true)
-        window?.makeKeyAndOrderFront(nil)
-    }
-
-    /// Opens a file whether or not it is already tracked. An untracked one is added
-    /// first: a document open but absent from every container is a state the sidebar
-    /// cannot represent (REQ-1622).
-    func openFromAnywhere(_ url: URL) {
-        if !store.containers.contains(where: { $0.paths.contains(url.path) }) {
-            let target = store.containers.first?.id ?? store.createContainer(named: "Opened").id
-            _ = store.add([url], to: target)
-            sidebar.reload()
-        }
-        sidebar.select(url)
-        selectDocument(url)
-    }
+    // MARK: - Switching
 
     /// The one place a document is switched. Selecting a sidebar row lands here too.
     func selectDocument(_ url: URL?) {
@@ -205,6 +189,11 @@ extension AppDelegate {
             guard let self else { return }
             self.isLeaving = false
             self.previousSelection = url
+            // Moving to any other file ends a preview.
+            if url != self.previewURL, self.previewURL != nil {
+                self.previewURL = nil
+                self.sidebar.showPreview(nil)
+            }
             if let url {
                 self.status.clearRefreshed(url)      // opening it IS the acknowledgement (REQ-1513)
                 self.recents.record(url)             // REQ-118

@@ -6,7 +6,8 @@ import MDCore
 
 enum SidebarRows {
 
-    static func cell(for item: Any, store: ContainerStore, status: FileStatus, settings: Settings) -> NSView {
+    static func cell(for item: Any, store: ContainerStore, status: FileStatus, settings: Settings,
+                     target: SidebarViewController) -> NSView {
         let cell = NSTableCellView()
 
         // REQ-1624 — one line, always. Two labels so the folder gives up its width before
@@ -36,6 +37,33 @@ enum SidebarRows {
             name.font = .systemFont(ofSize: 10, weight: .semibold)
             name.textColor = .secondaryLabelColor
             name.toolTip = container?.name
+            if let container, let folder = Neighbours.folders(of: container).first {
+                // The switch: "Always open files from this folder here".
+                let on = container.folders.contains(folder)
+                let pin = trailingButton(on ? "pin.fill" : "pin", in: cell, target: target,
+                                         action: #selector(SidebarViewController.toggleAlwaysOpenHere(_:)))
+                pin.contentTintColor = on ? MainToolbar.brand : .tertiaryLabelColor
+                pin.toolTip = (on ? "On: " : "Off: ") + "always open files from \u{201C}\((folder as NSString).lastPathComponent)\u{201D} in this container."
+                pin.identifier = NSUserInterfaceItemIdentifier(container.id.uuidString)
+            }
+
+        case let node as NeighbourNode:
+            // Greyed: beside the container's files, not in it.
+            name.stringValue = node.url.lastPathComponent
+            name.textColor = .tertiaryLabelColor
+            name.toolTip = "Not in this container — click to preview, + to add.\n\(node.url.path)"
+            let add = trailingButton("plus.circle", in: cell, target: target,
+                                     action: #selector(SidebarViewController.addNeighbourButton(_:)))
+            add.toolTip = "Add to this container"
+            add.identifier = NSUserInterfaceItemIdentifier(node.url.path)
+            add.tag = node.containerID.hashValue
+
+        case let node as PreviewNode:
+            name.stringValue = node.url.lastPathComponent
+            name.font = NSFontManager.shared.convert(.systemFont(ofSize: 12), toHaveTrait: .italicFontMask)
+            name.textColor = .secondaryLabelColor
+            name.toolTip = "Preview — not in any container.\n\(node.url.path)"
+            location.stringValue = "preview"
 
         case let node as ActionNode:
             name.textColor = .tertiaryLabelColor
@@ -90,6 +118,23 @@ enum SidebarRows {
         // REQ-1617 — which folder this file is in.
         location.stringValue = store.locationLabel(for: node.url, in: node.containerID)
         location.toolTip = node.url.deletingLastPathComponent().path
+    }
+
+    /// A small symbol button at the row's trailing edge.
+    private static func trailingButton(_ symbol: String, in cell: NSView, target: AnyObject, action: Selector) -> NSButton {
+        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil) ?? NSImage()
+        let button = NSButton(image: image, target: target, action: action)
+        button.isBordered = false
+        button.imageScaling = .scaleProportionallyDown
+        button.translatesAutoresizingMaskIntoConstraints = false
+        cell.addSubview(button)
+        NSLayoutConstraint.activate([
+            button.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -4),
+            button.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+            button.widthAnchor.constraint(equalToConstant: 14),
+            button.heightAnchor.constraint(equalToConstant: 14),
+        ])
+        return button
     }
 
     /// Single line, never wrapping — the sidebar is narrow and rows are fixed height.

@@ -255,6 +255,9 @@
   }
   #banner.diff pre { display: block; }
 
+  /* A line jumped to from a link: marked for a moment, then left alone. */
+  .revealed { background: var(--accent-wash); transition: background 400ms ease-out; border-radius: 3px; }
+
   /* ------------------------------------------------------------------ *
    * REQ-1514 — own every content colour.
    *
@@ -708,6 +711,44 @@ function setMode(mode){
   suppressChange = false;
   reportChangeNow();
 }
+
+// ---------------------------------------------------------------- going to a line
+//
+// A link can carry a line (`PLAN.md:42`). In the source view that is a line. In the
+// rendered view it is the block that line belongs to, found by what the line says.
+
+function revealLine(number){
+  if (currentMode === 'markdown') { if (source) source.revealLine(number); return; }
+  const lines = currentMarkdown().split('\n');
+  let wanted = '';
+  // The line itself, or the nearest line after it that says anything.
+  for (let i = Math.max(0, number - 1); i < lines.length && !wanted; i++) {
+    wanted = lines[i].replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  }
+  const root = document.querySelector('.toastui-editor-ww-container .ProseMirror');
+  if (!root || !wanted) return;
+  const said = (el) => el.textContent.replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  const blocks = Array.from(root.querySelectorAll('h1,h2,h3,h4,h5,h6,p,li,tr,pre,blockquote'));
+  const block = blocks.find((el) => said(el) === wanted) || blocks.find((el) => said(el).includes(wanted));
+  if (!block) return;
+  block.scrollIntoView({ block: 'center' });
+  block.classList.add('revealed');
+  setTimeout(function(){ block.classList.remove('revealed'); }, 1600);
+}
+
+function focusDocument(){
+  if (currentMode === 'markdown') { ensureSource().focus(); return; }
+  ensureEditor();
+  editor.focus();
+  editor.moveCursorToEnd();
+}
+
+// On the home screen a paste is "open this": there is no document to paste into.
+window.addEventListener('paste', function(e){
+  if (document.getElementById('placeholder').style.display === 'none') return;
+  const text = (e.clipboardData || window.clipboardData).getData('text');
+  if (text && text.trim()) { e.preventDefault(); home('openText', text); }
+});
 
 // ---------------------------------------------------------------- send to agent
 //

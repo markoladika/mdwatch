@@ -79,6 +79,12 @@ final class SSHTransport: FileTransport {
                         if len(hits)>=r["limit"]: break
                 if len(hits)>=r["limit"]: break
             o={"paths":hits}
+        elif op=="share":
+            import subprocess
+            t=subprocess.run(["testparm","-s","--section-name",r["name"]],capture_output=True,text=True).stdout
+            o={"path":""}
+            for l in t.splitlines():
+                if l.strip().startswith("path ="): o={"path":l.split("=",1)[1].strip()}
         else:
             raise ValueError("unknown op")
         o["ok"]=True
@@ -148,6 +154,12 @@ final class SSHTransport: FileTransport {
                               "extensions": extensions.map { "." + $0 },
                               "skip": ["node_modules", "_worktrees", "venv", "dist", "build", "target", "logs"]])
         return (reply["paths"] as? [String]) ?? []
+    }
+
+    /// The folder a file share of this name serves on that machine, or nil when it has none.
+    func sharePath(_ share: String) throws -> String? {
+        let path = (try call(["op": "share", "name": share])["path"] as? String) ?? ""
+        return path.isEmpty ? nil : path
     }
 
     // MARK: - The call

@@ -44,15 +44,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                              fileSystem: fs, settings: settings)
     lazy var toolbar = MainToolbar(actions: self, initialMode: settings.editorMode)
     lazy var settingsWindow = SettingsWindowController(settings: settings)
+    lazy var router = OpenRouter(fileSystem: fs, store: store, locations: locations)
     lazy var quickOpen: QuickOpenPanel = {                    // REQ-119
-        let p = QuickOpenPanel(store: store, home: Paths.home) { [fs] typed, found in
-            // REQ-121 — every mounted volume is a candidate home for a path written on
-            // another machine. Asked off the main thread.
-            fs.run(deadline: 4, { QuickOpen.locate(typed, volumes: Paths.mountedVolumes(), exists: fs.exists) }) {
-                found((try? $0.get()) ?? nil)
-            }
+        let p = QuickOpenPanel(store: store) { [weak self] text, found in
+            guard let self else { found(nil); return }
+            self.router.resolve(text, completion: found)
         }
-        p.onOpen = { [weak self] url in self?.openFromAnywhere(url) }
+        p.onOpen = { [weak self] url, line in
+            EventLog.emit("open.route", ["source": "quickopen", "text": url.path])
+            self?.show(Resolution(url: url, line: line, via: "quick open"))
+        }
         return p
     }()
     var composeSheet: ComposeSheetController?
@@ -67,8 +68,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var previousSelection: URL?
     /// What the status strip is showing, so its buttons know what they act on.
     var strip: Strip = .none
-    /// Files handed over by Finder before the window existed.
+    /// Files and links handed over by Finder before the window existed.
     var pendingOpen: [URL] = []
+    /// A file open without being in any container.
+    var previewURL: URL?
+    /// The line to show once the document being opened has loaded.
+    var pendingLine: Int?
+    /// Put the cursor in the document once it has loaded (a new file).
+    var focusWhenLoaded = false
     /// Files this app wrote a moment ago; their change notice is our own.
     var savedByUs: [String: Date] = [:]
     /// True while a switch is waiting for a save to land. A second request in that time
@@ -89,6 +96,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         document.onEvent = { [weak self] in self?.handle($0) }
         monitor.onUpdate = { [weak self] changed, missing in self?.libraryChanged(changed, missing: missing) }
         sidebar.onSelect = { [weak self] in self?.selectDocument($0) }
+        sidebar.onOpenUntracked = { [weak self] url in
+            EventLog.emit("open.route", ["source": "sidebar", "text": url.path])
+            self?.show(Resolution(url: url, via: "sidebar"))
+        }
+        router.show = { [weak self] in self?.show($0) }
+        router.choose = { [weak self] text, _ in
+            guard let self else { return }
+            self.quickOpen.present(over: self.window, prefill: text)
+        }
+        router.notFound = { [weak self] text, tried in self?.nothingFound(text, tried) }
+        NSApp.servicesProvider = self
         sidebar.onLibraryChanged = { [weak self] in self?.libraryEdited() }
         editor.onAgentContext = { [weak self] payload in self?.presentCompose(payload) }
         editor.onSendRequested = { [weak self] in self?.sendToAgent() }      // REQ-1614
@@ -110,6 +128,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                               zoomReset: #selector(zoomResetAction),
                                               quickOpen: #selector(showQuickOpen),
                                               goHome: #selector(goHome),
+                                              newFile: #selector(newFileAction),
+                                              openClipboard: #selector(openFromClipboard),
                                               target: self))
         appearanceObserver = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
             guard let self, self.settings.theme == .system else { return }
@@ -166,7 +186,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !pendingOpen.isEmpty {
             let queued = pendingOpen
             pendingOpen = []
-            openNow(queued)
+            application(NSApp, open: queued)
         } else if let last = store.lastSelected,
                   store.containers.contains(where: { $0.paths.contains(last.path) }) {
             // One turn later, so the outline has its rows.
@@ -188,6 +208,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return missing.count - restored.count
         }) { [weak self] result in
             guard let self else { return }
+            self.discoverLocations()
             let failed = (try? result.get()) ?? 0
             EventLog.emit("volumes.reconnected", ["failed": failed])
             if failed > 0 {
@@ -196,6 +217,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             // A file that could not be read before the drive was back gets another try.
             if case .cannotRead(let url) = self.strip { self.document.open(url) }
+        }
+    }
+
+    /// A share this Mac has mounted becomes a Location with no setup: its mount URL, the
+    /// ssh host that reaches the same machine, and the folder the share is on that machine.
+    private func discoverLocations() {
+        let mounts = volumes.sources
+        let existing = locations.all
+        fs.run(deadline: 15, { [fs] in LocationSeeder.discover(mounts: mounts, existing: existing, fileSystem: fs) }) { [weak self] result in
+            guard let self, case .success(let found) = result, !found.isEmpty else { return }
+            self.locations.replaceAll(self.locations.all + found)
+            EventLog.emit("locations.discovered", ["names": found.map(\.name), "ssh": found.map { $0.sshHost ?? "" }])
         }
     }
 

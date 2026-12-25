@@ -37,6 +37,35 @@ public enum NewFile {
         return name
     }
 
+    /// `Untitled.md`, or the first `Untitled N.md` that is free.
+    public static func untitled(in folder: URL, exists: (URL) -> Bool) -> URL {
+        var candidate = folder.appendingPathComponent("Untitled.md")
+        var n = 2
+        while exists(candidate) {
+            candidate = folder.appendingPathComponent("Untitled \(n).md")
+            n += 1
+        }
+        return candidate
+    }
+
+    public static func isUntitled(_ url: URL) -> Bool {
+        url.lastPathComponent.range(of: #"^Untitled( \d+)?\.md$"#, options: .regularExpression) != nil
+    }
+
+    /// The name a still-untitled file should be offered, from its first heading.
+    /// Nil when there is no heading yet or the file already has a name of its own.
+    public static func suggestedName(for url: URL, text: String) -> String? {
+        guard isUntitled(url) else { return nil }
+        for line in text.split(separator: "\n", omittingEmptySubsequences: true).prefix(5) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard trimmed.hasPrefix("#") else { continue }
+            let title = trimmed.drop { $0 == "#" }.trimmingCharacters(in: .whitespaces)
+            guard let name = fileName(from: title), !isUntitled(URL.file(name)) else { return nil }
+            return name
+        }
+        return nil
+    }
+
     /// A first line, so the file is never a blank page.
     public static func body(for fileName: String) -> String {
         let title = (fileName as NSString).deletingPathExtension

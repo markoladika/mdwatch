@@ -25,6 +25,27 @@ final class FileNode: NSObject {
     }
 }
 
+/// A greyed row: a file beside the container's own that is not in it. Click to preview,
+/// `+` to add.
+final class NeighbourNode: NSObject {
+    let url: URL
+    let containerID: UUID
+    init(url: URL, containerID: UUID) { self.url = url; self.containerID = containerID }
+    override var hash: Int { url.path.hashValue ^ containerID.hashValue &* 17 }
+    override func isEqual(_ object: Any?) -> Bool {
+        guard let other = object as? NeighbourNode else { return false }
+        return other.url == url && other.containerID == containerID
+    }
+}
+
+/// The file being previewed, when no container shows it as a neighbour.
+final class PreviewNode: NSObject {
+    let url: URL
+    init(url: URL) { self.url = url }
+    override var hash: Int { url.path.hashValue &* 13 }
+    override func isEqual(_ object: Any?) -> Bool { (object as? PreviewNode)?.url == url }
+}
+
 /// A row that is an action rather than a file: "+ Add File", "+ Create File".
 final class ActionNode: NSObject {
     enum Kind: Int { case createFile, addFile }
@@ -44,6 +65,29 @@ final class SidebarTree {
     private var containers: [UUID: ContainerNode] = [:]
     private var files: [FileNode: FileNode] = [:]
     private var actions: [ActionNode: ActionNode] = [:]
+    private var neighbours: [NeighbourNode: NeighbourNode] = [:]
+    private var previews: [String: PreviewNode] = [:]
+
+    /// What each folder holds, as last listed. Filled off the main thread by the sidebar.
+    var listing: [String: [URL]] = [:]
+
+    func neighbour(_ url: URL, in containerID: UUID) -> NeighbourNode {
+        let probe = NeighbourNode(url: url, containerID: containerID)
+        if let cached = neighbours[probe] { return cached }
+        neighbours[probe] = probe
+        return probe
+    }
+
+    func neighbourNodes(for container: Container) -> [NeighbourNode] {
+        Neighbours.of(container, listing: listing).map { neighbour($0, in: container.id) }
+    }
+
+    func preview(_ url: URL) -> PreviewNode {
+        if let cached = previews[url.path] { return cached }
+        let node = PreviewNode(url: url)
+        previews[url.path] = node
+        return node
+    }
 
     func node(for container: Container) -> ContainerNode {
         if let cached = containers[container.id] { return cached }
@@ -70,9 +114,11 @@ final class SidebarTree {
         return probe
     }
 
-    /// Children of a container, in display order: its files, then the action rows.
+    /// Children of a container, in display order: its files, the greyed files beside
+    /// them, then the action rows.
     func children(of container: Container) -> [NSObject] {
-        fileNodes(for: container) + [action(.createFile, in: container.id), action(.addFile, in: container.id)]
+        fileNodes(for: container) + neighbourNodes(for: container)
+            + [action(.createFile, in: container.id), action(.addFile, in: container.id)]
     }
 
     /// Drops rows belonging to containers that no longer exist.
@@ -80,5 +126,6 @@ final class SidebarTree {
         containers = containers.filter { live.contains($0.key) }
         files = files.filter { live.contains($0.key.containerID) }
         actions = actions.filter { live.contains($0.key.containerID) }
+        neighbours = neighbours.filter { live.contains($0.key.containerID) }
     }
 }

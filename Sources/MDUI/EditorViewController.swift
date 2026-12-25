@@ -78,6 +78,8 @@ public final class EditorViewController: NSViewController {
     public func setHome(_ json: String)  { bridge.setHome(json) }
     public func setBanner(_ banner: Banner?) { bridge.setBanner(banner) }
     public func saveCommitted()          { bridge.saveCommitted() }
+    public func revealLine(_ line: Int)  { bridge.revealLine(line) }
+    public func focusDocument()          { bridge.focusDocument() }
     public func saveRejected()           { bridge.saveRejected() }
     public func requestAgentContext()    { bridge.requestAgentContext() }
 }

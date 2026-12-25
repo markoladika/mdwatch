@@ -20,6 +20,12 @@ public final class SidebarViewController: NSViewController,
     var outline: NSOutlineView!
 
     public var onSelect: ((URL?) -> Void)?
+    /// A greyed or preview row was clicked: open a file that is not tracked.
+    public var onOpenUntracked: ((URL) -> Void)?
+    /// The file being previewed, shown as its own row when no container lists it.
+    var previewURL: URL?
+    /// True while the selection is being put back by code, so it is not taken for a click.
+    var isRestoringSelection = false
     /// Containers or their contents changed — the host may need to react.
     public var onLibraryChanged: (() -> Void)?
 
@@ -57,6 +63,7 @@ public final class SidebarViewController: NSViewController,
         outline.backgroundColor = .clear
         outline.dataSource = self
         outline.delegate = self
+        outline.allowsMultipleSelection = true       // several greyed rows, added in one go
         outline.registerForDraggedTypes([.fileURL])
         // REQ-116 — double-click a file name to rename it. Single click still opens.
         outline.target = self
@@ -106,25 +113,96 @@ public final class SidebarViewController: NSViewController,
                             .map(\.id))
         tree.prune(keeping: Set(store.containers.map(\.id)))
 
+        redraw(expanding: expanded)
+        refreshNeighbours()
+        onLibraryChanged?()
+    }
+
+    /// Rebuilds the rows, keeping what was expanded and what was selected.
+    private func redraw(expanding expanded: Set<UUID>? = nil) {
+        let open = expanded ?? Set(store.containers.map { tree.node(for: $0) }
+                                    .filter { outline.isItemExpanded($0) }.map(\.id))
+        let selected = selectedURL
         outline.reloadData()
-        for c in store.containers where expanded.contains(c.id) || expanded.isEmpty {
+        for c in store.containers where open.contains(c.id) || open.isEmpty {
             outline.expandItem(tree.node(for: c))
         }
-        onLibraryChanged?()
+        if let selected { mark(selected) }
+    }
+
+    /// REQ — the greyed rows. Lists each container's folders off the main thread and
+    /// redraws when what they hold has changed.
+    public func refreshNeighbours() {
+        guard outline != nil else { return }
+        let folders = Array(Set(store.containers.flatMap(Neighbours.folders(of:))))
+        fileSystem.run({ [fileSystem] () -> [String: [URL]] in
+            var listing: [String: [URL]] = [:]
+            for folder in folders {
+                listing[folder] = FileTypes.filter(fileSystem.contents(of: URL(fileURLWithPath: folder, isDirectory: true)))
+            }
+            return listing
+        }) { [weak self] result in
+            guard let self, case .success(let listing) = result, listing != self.tree.listing else { return }
+            self.tree.listing = listing
+            self.redraw()
+        }
+    }
+
+    /// The greyed rows currently shown under a container.
+    public func neighbours(of containerID: UUID) -> [URL] {
+        store.container(containerID).map { tree.neighbourNodes(for: $0).map(\.url) } ?? []
+    }
+
+    /// Shows `url` as the file being previewed (nil: nothing is).
+    public func showPreview(_ url: URL?) {
+        guard outline != nil, previewURL != url else { return }
+        previewURL = url
+        redraw()
+    }
+
+    /// The row for `url`: its tracked row, else its greyed row, else the preview row.
+    func row(for url: URL) -> Int {
+        for container in store.containers {
+            let node: NSObject? = container.paths.contains(url.path) ? tree.file(url, in: container.id)
+                : (tree.neighbourNodes(for: container).first { $0.url == url })
+            guard let node else { continue }
+            outline.expandItem(tree.node(for: container))
+            let row = outline.row(forItem: node)
+            if row >= 0 { return row }
+        }
+        return previewURL == url ? outline.row(forItem: tree.preview(url)) : -1
     }
 
     /// Selects the row for `url`, which tells the host through `onSelect`.
     public func select(_ url: URL) {
         guard outline != nil else { return }
-        guard let container = store.containers.first(where: { $0.paths.contains(url.path) }) else { return }
-        outline.expandItem(tree.node(for: container))
-        let row = outline.row(forItem: tree.file(url, in: container.id))
+        let row = row(for: url)
         if row >= 0 { outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false) }
+    }
+
+    /// Highlights the row for `url` WITHOUT telling the host — it already has it open.
+    public func mark(_ url: URL) {
+        guard outline != nil else { return }
+        let row = row(for: url)
+        guard row >= 0, outline.selectedRow != row else { return }
+        isRestoringSelection = true
+        outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        isRestoringSelection = false
+    }
+
+    private var selectedURL: URL? {
+        guard outline.selectedRowIndexes.count == 1 else { return nil }
+        switch outline.item(atRow: outline.selectedRow) {
+        case let n as FileNode:      return n.url
+        case let n as NeighbourNode: return n.url
+        case let n as PreviewNode:   return n.url
+        default:                     return nil
+        }
     }
 
     /// Puts the selection back after the user cancelled leaving a document (REQ-110).
     public func reselect(_ url: URL?) {
-        if let url { select(url) } else { clearSelection() }
+        if let url { mark(url) } else { clearSelection() }
     }
 
     /// REQ-128 — clear the selection without telling the host; it already knows.
@@ -136,13 +214,30 @@ public final class SidebarViewController: NSViewController,
 
     // MARK: - Outline data
 
+    /// The preview row sits above the containers, and only when no container shows the
+    /// file as one of its own or as a neighbour.
+    private var loosePreview: PreviewNode? {
+        guard let url = previewURL else { return nil }
+        let shown = store.containers.contains { c in
+            c.paths.contains(url.path) || tree.neighbourNodes(for: c).contains { $0.url == url }
+        }
+        return shown ? nil : tree.preview(url)
+    }
+
     public func outlineView(_ v: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
-        guard let node = item as? ContainerNode else { return store.containers.count }
+        guard let node = item as? ContainerNode else {
+            return store.containers.count + (loosePreview == nil ? 0 : 1)
+        }
         return container(for: node).map { tree.children(of: $0).count } ?? 0
     }
 
     public func outlineView(_ v: NSOutlineView, child index: Int, ofItem item: Any?) -> Any {
-        guard let parent = item as? ContainerNode else { return tree.node(for: store.containers[index]) }
+        guard let parent = item as? ContainerNode else {
+            if let preview = loosePreview {
+                return index == 0 ? preview : tree.node(for: store.containers[index - 1])
+            }
+            return tree.node(for: store.containers[index])
+        }
         guard let container = container(for: parent) else { return tree.action(.addFile, in: parent.id) }
         return tree.children(of: container)[index]
     }
@@ -154,7 +249,7 @@ public final class SidebarViewController: NSViewController,
     public func outlineView(_ v: NSOutlineView, shouldSelectItem item: Any) -> Bool { true }
 
     public func outlineView(_ v: NSOutlineView, viewFor column: NSTableColumn?, item: Any) -> NSView? {
-        SidebarRows.cell(for: item, store: store, status: status, settings: settings)
+        SidebarRows.cell(for: item, store: store, status: status, settings: settings, target: self)
     }
 
     public func outlineView(_ v: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? {
@@ -171,8 +266,9 @@ public final class SidebarViewController: NSViewController,
     /// everything except a file it is cleared again — a container or an action row is
     /// never "the open document" (BUG-2).
     public func outlineViewSelectionDidChange(_ notification: Notification) {
+        // Several rows selected is a selection to act on, not a file to open.
+        guard !isRestoringSelection, outline.selectedRowIndexes.count == 1 else { return }
         let row = outline.selectedRow
-        guard row >= 0 else { return }
 
         switch outline.item(atRow: row) {
         case let action as ActionNode:
@@ -192,6 +288,10 @@ public final class SidebarViewController: NSViewController,
         case let node as FileNode:
             store.lastSelected = node.url
             onSelect?(node.url)
+        case let node as NeighbourNode:
+            onOpenUntracked?(node.url)
+        case let node as PreviewNode:
+            onOpenUntracked?(node.url)
         default:
             break
         }
@@ -216,8 +316,17 @@ public final class SidebarViewController: NSViewController,
         case let n as ContainerNode: return container(for: n)
         case let n as FileNode:      return store.container(n.containerID)
         case let n as ActionNode:    return store.container(n.containerID)
+        case let n as NeighbourNode: return store.container(n.containerID)
         default:                     return nil
         }
+    }
+
+    /// The greyed rows a command applies to: every selected one when the click was on
+    /// the selection, else just the one clicked.
+    var clickedNeighbours: [NeighbourNode] {
+        let selected = outline.selectedRowIndexes.compactMap { outline.item(atRow: $0) as? NeighbourNode }
+        guard let clicked = clickedItem as? NeighbourNode else { return selected }
+        return selected.contains(clicked) ? selected : [clicked]
     }
 
     // MARK: - REQ-1770 — expand and collapse everything

@@ -152,6 +152,12 @@ public final class EditorBridge: NSObject, WKScriptMessageHandler, WKNavigationD
         send("requestSave()")
     }
 
+    /// Scrolls a 1-based line of the file into view.
+    public func revealLine(_ line: Int) { send("revealLine(\(line))") }
+
+    /// Puts the cursor in the document, ready to type.
+    public func focusDocument() { send("focusDocument()") }
+
     /// The bytes are on disk: the editor may now treat that text as saved.
     public func saveCommitted() { send("saveCommitted()") }
 

@@ -1,0 +1,38 @@
+#!/bin/bash
+# mdw — open a Markdown file in MDWatch from a terminal.
+#
+#   mdw PLAN.md                       a file here
+#   mdw hub/platform/plans/APP.md     part of a path: MDWatch finds it, on this Mac or another machine
+#   mdw /home/marko/dev/x/A.md:42     a path as another machine names it, at a line
+#   mdw --new [folder]                a new file in a folder (default: here)
+#   mdw --link <path>                 print the mdwatch:// link instead of opening it
+#
+# It only builds a mdwatch:// link and hands it to the system; MDWatch does the finding.
+set -euo pipefail
+
+encode() {
+  /usr/bin/osascript -l JavaScript -e 'function run(a){return encodeURIComponent(a[0])}' "$1"
+}
+
+absolute() {   # a path that exists here becomes absolute; anything else is passed as typed
+  local stem="${1%%:[0-9]*}"; stem="${stem%%#L*}"
+  if [ -e "$stem" ]; then
+    local suffix="${1#"$stem"}"
+    printf '%s%s' "$(cd "$(dirname "$stem")" && pwd -P)/$(basename "$stem")" "$suffix"
+  else
+    printf '%s' "$1"
+  fi
+}
+
+case "${1:-}" in
+  ""|-h|--help)
+    sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  --new)
+    dir="${2:-.}"; [ -d "$dir" ] || { echo "mdw: no such folder: $dir" >&2; exit 1; }
+    exec /usr/bin/open "mdwatch://new?dir=$(encode "$(cd "$dir" && pwd -P)")" ;;
+  --link)
+    [ -n "${2:-}" ] || { echo "mdw: --link needs a path" >&2; exit 1; }
+    echo "mdwatch://open?path=$(encode "$(absolute "$2")")" ;;
+  *)
+    exec /usr/bin/open "mdwatch://open?path=$(encode "$(absolute "$1")")" ;;
+esac

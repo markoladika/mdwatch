@@ -11,49 +11,57 @@ import MDCore
 public final class QuickOpenPanel: NSObject, NSTextFieldDelegate,
                                    NSTableViewDataSource, NSTableViewDelegate {
 
+    /// One line in the list: a file, where it was found, and the line to show.
+    public struct Row: Equatable {
+        public let url: URL
+        public let detail: String
+        public let line: Int?
+        public init(url: URL, detail: String, line: Int? = nil) {
+            self.url = url; self.detail = detail; self.line = line
+        }
+    }
+
     private let store: ContainerStore
-    private let home: URL
-    /// Finds where a typed path really is (REQ-121). Asks the disk, so it answers later
-    /// and never on the caller's turn.
-    private let locate: (URL, @escaping (URL?) -> Void) -> Void
-    /// Bumped on every keystroke; an answer for an older query is dropped.
-    private var generation = 0
-    private var isLocating = false
-    private var openWhenLocated = false
+    /// Finds what the text could mean (PathResolver, through the app's one open route).
+    /// Asks disks and machines, so it answers later.
+    private let resolve: (String, @escaping (ResolveOutcome?) -> Void) -> Void
 
     private var panel: NSPanel?
     /// The window to hand focus back to. Closing a panel without restoring it leaves the
-    /// app with NO key window, and every later click goes to making a window key rather
-    /// than to doing what it was aimed at.
+    /// app with NO key window, and every later click goes to making a window key.
     private weak var parentWindow: NSWindow?
     private var field: NSTextField!
     private var table: NSTableView!
     private var hint: NSTextField!
-
-    /// REQ-119b — closes the panel as soon as it stops being the key window, which is
-    /// what a click anywhere else amounts to. `hidesOnDeactivate` only covers leaving
-    /// the app entirely; clicking the document behind it would otherwise leave the
-    /// panel floating with no focus.
     private var resignObserver: NSObjectProtocol?
 
-    private var matches: [QuickOpen.Match] = []
-    /// Set when the query names a real file — Return opens it directly.
-    private var directPath: URL?
+    private var rows: [Row] = []
+    /// Bumped on every keystroke; an answer for an older query is dropped.
+    private var generation = 0
+    private var isLooking = false
+    private var openWhenFound = false
+    private var debounce: DispatchWorkItem?
 
-    /// Called with the chosen file. The host decides how to track and open it.
-    public var onOpen: ((URL) -> Void)?
+    /// Called with the chosen file. The host decides how to place and open it.
+    public var onOpen: ((URL, Int?) -> Void)?
 
-    public init(store: ContainerStore, home: URL,
-                locate: @escaping (URL, @escaping (URL?) -> Void) -> Void) {
+    public init(store: ContainerStore,
+                resolve: @escaping (String, @escaping (ResolveOutcome?) -> Void) -> Void) {
         self.store = store
-        self.home = home
-        self.locate = locate
+        self.resolve = resolve
     }
 
     // MARK: - Presenting
 
-    public func present(over parent: NSWindow?) {
-        if panel != nil { close(); return }          // ⌘K again closes it
+    /// `prefill` puts text in the field and searches for it at once — used when several
+    /// files fit something pasted elsewhere.
+    public func present(over parent: NSWindow?, prefill: String = "") {
+        if panel != nil {
+            if prefill.isEmpty { close(); return }   // ⌘K again closes it
+            field.stringValue = prefill
+            update(prefill)
+            return
+        }
         parentWindow = parent
 
         let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 560, height: 320),
@@ -68,7 +76,7 @@ public final class QuickOpenPanel: NSObject, NSTextFieldDelegate,
         let root = NSView()
 
         field = NSTextField()
-        field.placeholderString = "Open a path, or type to find a file"
+        field.placeholderString = "Paste any path or link, or type part of a name"
         field.font = .systemFont(ofSize: 15)
         field.isBezeled = false
         field.drawsBackground = false
@@ -153,7 +161,8 @@ public final class QuickOpenPanel: NSObject, NSTextFieldDelegate,
             forName: NSWindow.didResignKeyNotification, object: p, queue: .main) { [weak self] _ in
                 self?.close()
             }
-        update("")
+        field.stringValue = prefill
+        update(prefill)
     }
 
     public func close() {
@@ -163,8 +172,9 @@ public final class QuickOpenPanel: NSObject, NSTextFieldDelegate,
         }
         panel?.orderOut(nil)
         panel = nil
-        matches = []
-        directPath = nil
+        rows = []
+        generation += 1
+        debounce?.cancel()
         // Give focus back explicitly. `orderOut` only removes the panel; it does not
         // promote anything in its place, so without this NSApp.keyWindow is nil.
         parentWindow?.makeKeyAndOrderFront(nil)
@@ -177,44 +187,51 @@ public final class QuickOpenPanel: NSObject, NSTextFieldDelegate,
     }
 
     private func update(_ query: String) {
-        let typed = QuickOpen.path(from: query, home: home)
-        matches = QuickOpen.search(query, in: store.containers)
-        directPath = nil
-        openWhenLocated = false
         generation += 1
-        isLocating = typed != nil
-        render(query, typed: typed)
-
-        guard let typed else { return }
         let asked = generation
-        locate(typed) { [weak self] found in
-            guard let self, asked == self.generation, self.panel != nil else { return }
-            self.isLocating = false
-            self.directPath = found
-            self.render(query, typed: typed)
-            if self.openWhenLocated { self.openSelected() }
+        openWhenFound = false
+        debounce?.cancel()
+
+        // Tracked files answer at once; they need no disk.
+        rows = QuickOpen.search(query, in: store.containers).map { Row(url: $0.url, detail: $0.container) }
+        let empty = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        isLooking = !empty
+        render(empty ? "Paste a path or link from this Mac or another machine, or type part of a file name" : "Looking…")
+        guard !empty else { return }
+
+        // Everything else is asked a moment after typing stops.
+        let work = DispatchWorkItem { [weak self] in
+            self?.resolve(query) { [weak self] outcome in
+                guard let self, asked == self.generation, self.panel != nil else { return }
+                self.isLooking = false
+                self.merge(outcome)
+                if self.openWhenFound { self.openSelected() }
+            }
+        }
+        debounce = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: work)
+    }
+
+    private func merge(_ outcome: ResolveOutcome?) {
+        let found = (outcome?.matches ?? []).map {
+            Row(url: $0.url, detail: $0.via + " — " + $0.url.deletingLastPathComponent().path, line: $0.line)
+        }
+        // What the resolver found leads; tracked matches it did not mention follow.
+        rows = found + rows.filter { row in !found.contains { $0.url == row.url } }
+        if rows.isEmpty {
+            let tried = (outcome?.tried ?? []).prefix(6).joined(separator: " · ")
+            render(tried.isEmpty ? "Nothing found" : "Nothing found. Looked in: " + tried)
+        } else if outcome?.certain != nil {
+            render("Return opens " + rows[0].url.path)
+        } else {
+            render("\(rows.count) match\(rows.count == 1 ? "" : "es") — choose one")
         }
     }
 
-    private func render(_ query: String, typed: URL?) {
-        if let directPath {
-            hint.stringValue = directPath == typed
-                ? "Return opens \(directPath.path)"
-                : "Found on a mounted drive — \(directPath.path)"
-        } else if isLocating {
-            hint.stringValue = "Looking…"
-        } else if typed != nil {
-            hint.stringValue = "No file at that path, or on any mounted drive"
-        } else if query.trimmingCharacters(in: .whitespaces).isEmpty {
-            hint.stringValue = "Paste a full path, or type part of a file name"
-        } else {
-            hint.stringValue = matches.isEmpty ? "No match in your containers"
-                                               : "\(matches.count) match\(matches.count == 1 ? "" : "es")"
-        }
+    private func render(_ status: String) {
+        hint.stringValue = status
         table.reloadData()
-        if !matches.isEmpty {
-            table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
-        }
+        if !rows.isEmpty { table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false) }
     }
 
     /// Return opens; Escape closes; the arrows move through results.
@@ -237,41 +254,35 @@ public final class QuickOpenPanel: NSObject, NSTextFieldDelegate,
     }
 
     private func move(by delta: Int) {
-        guard !matches.isEmpty else { return }
-        let next = max(0, min(matches.count - 1, table.selectedRow + delta))
+        guard !rows.isEmpty else { return }
+        let next = max(0, min(rows.count - 1, table.selectedRow + delta))
         table.selectRowIndexes(IndexSet(integer: next), byExtendingSelection: false)
         table.scrollRowToVisible(next)
     }
 
     @objc private func openSelected() {
-        // A real path wins: if the user pasted one, that is unambiguously what they meant.
-        // Return pressed before the path was found: open it the moment it is.
-        if isLocating { openWhenLocated = true; return }
-        let chosen: URL?
-        if let directPath {
-            chosen = directPath
-        } else {
-            let row = table.selectedRow
-            chosen = (row >= 0 && row < matches.count) ? matches[row].url : nil
-        }
-        guard let url = chosen else { return }
+        // Return pressed while still looking, with nothing to pick yet: open the moment
+        // something is found.
+        if isLooking && rows.isEmpty { openWhenFound = true; return }
+        let index = table.selectedRow
+        guard index >= 0, index < rows.count else { return }
+        let chosen = rows[index]
 
         close()
-        // Deferred out of this callback on purpose. Opening a document can raise the
-        // unsaved-changes prompt, and `NSAlert.runModal` starts a NESTED run loop.
-        // Starting one from inside a text field's key handler, while the panel is being
-        // torn down, hangs the app. One runloop turn later, both are settled.
+        // One runloop turn later: opening can raise the unsaved-changes prompt, and
+        // starting a modal from inside a text field's key handler, while the panel is
+        // being torn down, hangs the app.
         DispatchQueue.main.async { [weak self] in
-            self?.onOpen?(url)
+            self?.onOpen?(chosen.url, chosen.line)
         }
     }
 
     // MARK: - Results
 
-    public func numberOfRows(in tableView: NSTableView) -> Int { matches.count }
+    public func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
 
     public func tableView(_ t: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
-        let m = matches[row]
+        let m = rows[row]
         let cell = NSTableCellView()
 
         let name = NSTextField(labelWithString: m.url.lastPathComponent)
@@ -279,7 +290,7 @@ public final class QuickOpenPanel: NSObject, NSTextFieldDelegate,
         name.lineBreakMode = .byTruncatingMiddle
         name.translatesAutoresizingMaskIntoConstraints = false
 
-        let where_ = NSTextField(labelWithString: m.container)
+        let where_ = NSTextField(labelWithString: m.detail)
         where_.font = .systemFont(ofSize: 11)
         where_.textColor = .secondaryLabelColor
         where_.lineBreakMode = .byTruncatingHead

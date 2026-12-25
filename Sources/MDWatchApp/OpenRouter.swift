@@ -1,0 +1,65 @@
+import Foundation
+import MDCore
+import MDPlatform
+
+// The one door for opening.
+//
+// Finder, a `mdwatch://` link, the `mdw` command, a paste, ⌘K, a home-screen row and the
+// Services menu all end here. Text goes in; out comes one of three things: a file to show,
+// several to choose from, or nothing with a list of where it looked.
+
+final class OpenRouter {
+
+    private let fs: FileSystemAdapter
+    private let store: ContainerStore
+    private let locations: LocationStore
+
+    /// Exactly one file is meant: show it.
+    var show: ((Resolution) -> Void)?
+    /// Several fit: let the user pick. Carries the text that was asked for.
+    var choose: ((String, ResolveOutcome) -> Void)?
+    /// Nothing fits.
+    var notFound: ((String, [String]) -> Void)?
+
+    init(fileSystem: FileSystemAdapter, store: ContainerStore, locations: LocationStore) {
+        self.fs = fileSystem
+        self.store = store
+        self.locations = locations
+    }
+
+    /// Opens whatever `text` means. `source` says which door it came through, for the log.
+    func open(text: String, from source: String) {
+        EventLog.emit("open.route", ["source": source, "text": String(text.prefix(300))])
+        resolve(text) { [weak self] outcome in
+            guard let self else { return }
+            guard let outcome, !outcome.matches.isEmpty else {
+                EventLog.emit("open.notfound", ["text": String(text.prefix(300)), "tried": outcome?.tried ?? []])
+                self.notFound?(text, outcome?.tried ?? [])
+                return
+            }
+            if let certain = outcome.certain {
+                EventLog.emit("open.resolved", ["path": certain.url.path, "via": certain.via])
+                self.show?(certain)
+            } else {
+                EventLog.emit("open.choose", ["count": outcome.matches.count])
+                self.choose?(text, outcome)
+            }
+        }
+    }
+
+    /// Finds what `text` could mean, off the main thread. Nil when it is not a path at all.
+    func resolve(_ text: String, completion: @escaping (ResolveOutcome?) -> Void) {
+        guard let query = PathInput.parse(text) else { completion(nil); return }
+        let context = ResolveContext(
+            home: Paths.home,
+            locations: locations.all,
+            roots: SearchRoots.derive(home: Paths.home, containers: store.containers, locations: locations.all),
+            containers: store.containers)
+        let probe = ResolveProbeAdapter(fileSystem: fs)
+        // Longer than a plain read: a search of another machine is allowed three seconds
+        // of its own, and the rest of the strategies run before it.
+        fs.run(deadline: 8, { PathResolver.resolve(query, in: context, using: probe) }) { result in
+            completion((try? result.get()) ?? ResolveOutcome(tried: ["The search did not finish in time."]))
+        }
+    }
+}

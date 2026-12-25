@@ -17,9 +17,35 @@ extension AppDelegate {
         case "ping":
             EventLog.emit("automation.pong", ["id": id])
         case "open":
-            openFromAnywhere(URL.file(query["path"] ?? ""))
+            router.open(text: query["path"] ?? "", from: query["source"] ?? "automation")
+        case "new":
+            newFile(in: query["dir"].map { URL(fileURLWithPath: $0, isDirectory: true) })
+        case "select":
+            sidebar.select(URL.file(query["path"] ?? ""))
+        case "add":
+            if let container = store.containers.first(where: { $0.name == query["container"] }) {
+                sidebar.addNeighbours([URL.file(query["path"] ?? "")], to: container.id)
+            }
+        case "bind":
+            if let container = store.containers.first(where: { $0.name == query["container"] }) {
+                store.setBound(query["on"] != "false", folder: query["folder"] ?? "", to: container.id)
+                sidebar.reload()
+            }
+        case "library":
+            EventLog.emit("automation.library", [
+                "id": id,
+                "preview": previewURL?.path ?? "",
+                "containers": store.containers.map { c in
+                    ["name": c.name, "paths": c.paths, "folders": c.folders,
+                     "neighbours": sidebar.neighbours(of: c.id).map(\.path)] as [String: Any]
+                },
+                "locations": locations.all.map { ["name": $0.name, "localRoot": $0.localRoot,
+                                                  "remoteRoot": $0.remoteRoot ?? "", "sshHost": $0.sshHost ?? ""] },
+            ])
         case "home":
-            goHome()
+            if let path = query["path"] { handleHome("open", path) } else { goHome() }
+        case "clipboard":
+            openFromClipboard()
         case "type":
             bridge.automation("automationType", query["text"] ?? "")
         case "save":
@@ -43,6 +69,7 @@ extension AppDelegate {
                 var state = web
                 state["type"] = nil
                 state["document"] = self.document.currentURL?.path ?? ""
+                state["preview"] = self.previewURL?.path ?? ""
                 state["dirty"] = self.document.isDirty
                 state["conflict"] = self.document.conflict != nil
                 state["longestStallMs"] = self.watchdog.takeLongestStallMs()

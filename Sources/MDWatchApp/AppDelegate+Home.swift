@@ -8,7 +8,8 @@ extension AppDelegate {
 
     func handleHome(_ action: String, _ path: String) {
         switch action {
-        case "open":         openFromAnywhere(URL.file(path))
+        case "open":         router.open(text: path, from: "home")
+        case "openText":     router.open(text: path, from: "paste")
         case "addFiles":     _ = sidebar.addFiles()
         case "createFile":   sidebar.newFile(nil)
         case "newContainer": sidebar.newContainer()

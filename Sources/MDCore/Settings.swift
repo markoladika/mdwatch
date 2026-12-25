@@ -35,6 +35,8 @@ public final class Settings {
         static let zoom = "zoom"
         static let fitWidth = "fitWidth"
         static let notesFolder = "notesFolder"   // REQ-112
+        static let placement = "placement"
+        static let bindNewContainers = "bindNewContainers"
     }
 
     private let prefs: PreferencesPort
@@ -98,6 +100,19 @@ public final class Settings {
             return defaultNotesFolder
         }
         set { prefs.setString(newValue.path, forKey: Key.notesFolder); onChange?() }
+    }
+
+    /// Where a file that is not tracked yet goes when it is opened.
+    public var placement: PlacementPolicy {
+        get { prefs.string(forKey: Key.placement).flatMap(PlacementPolicy.init(rawValue:)) ?? .containerPerFolder }
+        set { prefs.setString(newValue.rawValue, forKey: Key.placement); onChange?() }
+    }
+
+    /// Whether a container made for a folder starts with "Always open files from this
+    /// folder here" switched on.
+    public var bindNewContainers: Bool {
+        get { prefs.string(forKey: Key.bindNewContainers) != "off" }
+        set { prefs.setString(newValue ? "on" : "off", forKey: Key.bindNewContainers); onChange?() }
     }
 
     public var sidebarVisible: Bool {

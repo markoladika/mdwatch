@@ -16,14 +16,18 @@ public enum MainMenu {
         public let zoomOut: Selector
         public let zoomReset: Selector
         public let quickOpen: Selector
-    public let goHome: Selector
-    public let target: AnyObject
+        public let goHome: Selector
+        public let newFile: Selector
+        public let openClipboard: Selector
+        public let target: AnyObject
 
         public init(addFiles: Selector, save: Selector, newContainer: Selector,
                     toggleSidebar: Selector, settings: Selector, sendToAgent: Selector,
                     zoomIn: Selector, zoomOut: Selector, zoomReset: Selector,
                     quickOpen: Selector,
                     goHome: Selector,
+                    newFile: Selector,
+                    openClipboard: Selector,
                     target: AnyObject) {
             self.sendToAgent = sendToAgent
             self.zoomIn = zoomIn
@@ -36,6 +40,8 @@ public enum MainMenu {
             self.settings = settings
             self.quickOpen = quickOpen
             self.goHome = goHome
+            self.newFile = newFile
+            self.openClipboard = openClipboard
             self.target = target
         }
     }
@@ -63,7 +69,11 @@ public enum MainMenu {
         let fileItem = NSMenuItem()
         main.addItem(fileItem)
         let file = NSMenu(title: "File")
-        let newC = NSMenuItem(title: "New Container…", action: actions.newContainer, keyEquivalent: "n")
+        let newF = NSMenuItem(title: "New File", action: actions.newFile, keyEquivalent: "n")
+        newF.target = actions.target
+        file.addItem(newF)
+        let newC = NSMenuItem(title: "New Container…", action: actions.newContainer, keyEquivalent: "N")
+        newC.keyEquivalentModifierMask = [.command, .shift]
         newC.target = actions.target
         file.addItem(newC)
         let home = NSMenuItem(title: "Home", action: actions.goHome, keyEquivalent: "H")
@@ -73,6 +83,10 @@ public enum MainMenu {
         let quick = NSMenuItem(title: "Open Quickly…", action: actions.quickOpen, keyEquivalent: "k")
         quick.target = actions.target
         file.addItem(quick)
+        let clip = NSMenuItem(title: "Open from Clipboard", action: actions.openClipboard, keyEquivalent: "O")
+        clip.keyEquivalentModifierMask = [.command, .shift]
+        clip.target = actions.target
+        file.addItem(clip)
         file.addItem(.separator())
         let add = NSMenuItem(title: "Add Files…", action: actions.addFiles, keyEquivalent: "o")
         add.target = actions.target
