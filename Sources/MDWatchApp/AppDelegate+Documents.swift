@@ -36,7 +36,8 @@ extension AppDelegate {
             }
 
         case .load(let markdown):
-            show(nil, as: .none)
+            show(noticeAfterLoad, as: .none)
+            noticeAfterLoad = nil
             editor.load(markdown)
             EventLog.emit("open.done", ["path": document.currentURL?.path ?? "", "bytes": markdown.utf8.count])
             if let line = pendingLine {

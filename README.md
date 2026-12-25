@@ -246,6 +246,14 @@ missing, enable MDWatch under System Settings → General → Login Items & Exte
 Extensions. The extension watches your home folder and mounted drives, not the whole disk,
 and creates nothing itself: it hands MDWatch a `mdwatch://` link.
 
+### When files move
+
+A row marked ⚠︎ is a file that is no longer where its container says — usually because a
+folder was renamed or moved. **File → Find Moved Files** looks for each one by its name
+within its folder's name, and re-points the row when exactly one such file exists. When
+there are two it leaves the row alone and says so: choosing between copies is yours. **File
+→ Remove Missing Files…** drops the rows that are left. Neither touches a file on disk.
+
 ### When an agent changes a file you are editing
 
 Nothing is discarded and nothing is overwritten. A strip above the document says the file

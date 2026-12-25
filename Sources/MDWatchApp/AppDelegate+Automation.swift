@@ -46,6 +46,10 @@ extension AppDelegate {
             if let path = query["path"] { handleHome("open", path) } else { goHome() }
         case "clipboard":
             openFromClipboard()
+        case "findMoved":
+            findMovedFiles()
+        case "removeMissing":
+            removeMissing(confirmed: true)
         case "settings":
             openSettings()
         case "type":

@@ -170,8 +170,16 @@ public final class FileSystemAdapter: FileSystemPort {
         }
 
         lock.lock()
-        let cached = remoteIndex[host]
+        var cached = remoteIndex[host]
         lock.unlock()
+        if cached == nil, let kept = loadKeptIndex(of: host) {
+            // The list from last time: enough to answer at once. It is treated as old, so
+            // a fresh one is fetched behind this answer.
+            cached = (kept, .distantPast)
+            lock.lock()
+            if remoteIndex[host] == nil { remoteIndex[host] = cached }
+            lock.unlock()
+        }
 
         if let cached {
             let hits = search(cached.paths)
@@ -212,7 +220,25 @@ public final class FileSystemAdapter: FileSystemPort {
         remoteIndex[host] = (paths, Date())
         refreshing.remove(host)
         lock.unlock()
+        keepIndex(paths, of: host)
         return paths
+    }
+
+    // The list is kept on disk between launches, so the first search after starting the
+    // app does not have to wait for the machine (2.8–4.5 s when it is busy).
+
+    private func keptIndexURL(of host: String) -> URL {
+        let safe = host.map { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "." ? $0 : "_" }
+        return controlDirectory.appendingPathComponent("files-" + String(safe) + ".txt")
+    }
+
+    private func keepIndex(_ paths: [String], of host: String) {
+        try? paths.joined(separator: "\n").write(to: keptIndexURL(of: host), atomically: true, encoding: .utf8)
+    }
+
+    private func loadKeptIndex(of host: String) -> [String]? {
+        guard let text = try? String(contentsOf: keptIndexURL(of: host), encoding: .utf8), !text.isEmpty else { return nil }
+        return text.split(separator: "\n").map(String.init)
     }
 
     private func refreshIndexInBackground(of location: Location) {

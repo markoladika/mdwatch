@@ -140,6 +140,28 @@ final class SSHTransportTests: XCTestCase {
         XCTAssertLessThan(Date().timeIntervalSince(started), 5, "\(all.count) files")
     }
 
+    /// The list survives a relaunch: a new app answers at once from what the last one kept.
+    func testTheKeptListAnswersAFreshAppWithoutAskingTheMachine() throws {
+        // Short on purpose: ssh's connection socket lives here too, and a socket path
+        // may not be longer than about a hundred characters.
+        let folder = URL(fileURLWithPath: "/tmp/mdwk-\(Int.random(in: 0..<1_000_000))", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let location = Location(name: "s20", localRoot: "/Volumes/dev", remoteRoot: "/home/marko/dev", sshHost: Self.host)
+        let name = "KEPT-ON-DISK-\(Int.random(in: 0..<1_000_000)).md"
+        _ = try ssh.write("x", encoding: FileContents.utf8, to: remoteDir + "/" + name)
+
+        let first = FileSystemAdapter(controlDirectory: folder)
+        first.setLocations([location])
+        XCTAssertEqual(try offMain(first, deadline: 30) { first.find(name, in: location) }.get().count, 1)
+
+        let relaunched = FileSystemAdapter(controlDirectory: folder)
+        relaunched.setLocations([location])
+        let started = Date()
+        let again = try offMain(relaunched, deadline: 30) { relaunched.find(name, in: location) }.get()
+        XCTAssertEqual(again.map(\.lastPathComponent), [name])
+        XCTAssertLessThan(Date().timeIntervalSince(started), 0.3, "a relaunched app must answer from the kept list")
+    }
+
     func testListMoveDelete() throws {
         _ = try ssh.write("x", encoding: FileContents.utf8, to: remoteDir + "/a.md")
         XCTAssertEqual(try ssh.contents(of: remoteDir), [remoteDir + "/a.md"])

@@ -19,6 +19,8 @@ public enum MainMenu {
         public let goHome: Selector
         public let newFile: Selector
         public let openClipboard: Selector
+        public let findMoved: Selector
+        public let removeMissing: Selector
         public let target: AnyObject
 
         public init(addFiles: Selector, save: Selector, newContainer: Selector,
@@ -28,6 +30,8 @@ public enum MainMenu {
                     goHome: Selector,
                     newFile: Selector,
                     openClipboard: Selector,
+                    findMoved: Selector,
+                    removeMissing: Selector,
                     target: AnyObject) {
             self.sendToAgent = sendToAgent
             self.zoomIn = zoomIn
@@ -42,6 +46,8 @@ public enum MainMenu {
             self.goHome = goHome
             self.newFile = newFile
             self.openClipboard = openClipboard
+            self.findMoved = findMoved
+            self.removeMissing = removeMissing
             self.target = target
         }
     }
@@ -94,6 +100,14 @@ public enum MainMenu {
         let save = NSMenuItem(title: "Save", action: actions.save, keyEquivalent: "s")
         save.target = actions.target
         file.addItem(save)
+        file.addItem(.separator())
+        // For rows marked ⚠︎: files that are no longer where their container says.
+        let moved = NSMenuItem(title: "Find Moved Files", action: actions.findMoved, keyEquivalent: "")
+        moved.target = actions.target
+        file.addItem(moved)
+        let drop = NSMenuItem(title: "Remove Missing Files…", action: actions.removeMissing, keyEquivalent: "")
+        drop.target = actions.target
+        file.addItem(drop)
         fileItem.submenu = file
 
         let editItem = NSMenuItem()

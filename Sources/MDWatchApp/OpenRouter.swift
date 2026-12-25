@@ -55,14 +55,28 @@ final class OpenRouter {
         }
     }
 
+    /// Everything the resolver may look in, as of now.
+    var context: ResolveContext {
+        ResolveContext(home: Paths.home,
+                       locations: locations.all,
+                       roots: SearchRoots.derive(home: Paths.home, containers: store.containers, locations: locations.all),
+                       containers: store.containers)
+    }
+
+    /// For every missing path, where the file is now — when there is exactly one answer.
+    func planRelocation(of missing: [String], completion: @escaping (Relocate.Plan) -> Void) {
+        let context = self.context
+        let probe = ResolveProbeAdapter(fileSystem: fs)
+        // Generous: each file is one search, and the first asks a machine for its list.
+        fs.run(deadline: 120, { Relocate.plan(missing: missing, in: context, using: probe) }) { result in
+            completion((try? result.get()) ?? Relocate.Plan())
+        }
+    }
+
     /// Finds what `text` could mean, off the main thread. Nil when it is not a path at all.
     func resolve(_ text: String, completion: @escaping (ResolveOutcome?) -> Void) {
         guard let query = PathInput.parse(text) else { completion(nil); return }
-        let context = ResolveContext(
-            home: Paths.home,
-            locations: locations.all,
-            roots: SearchRoots.derive(home: Paths.home, containers: store.containers, locations: locations.all),
-            containers: store.containers)
+        let context = self.context
         let probe = ResolveProbeAdapter(fileSystem: fs)
         // Longer than a plain read: a search of another machine is allowed three seconds
         // of its own, and the rest of the strategies run before it.

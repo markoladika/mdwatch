@@ -82,6 +82,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var openRequested = false
     /// A file open without being in any container.
     var previewURL: URL?
+    /// Something to say once the document being opened has loaded.
+    var noticeAfterLoad: Banner?
     /// The line to show once the document being opened has loaded.
     var pendingLine: Int?
     /// Put the cursor in the document once it has loaded (a new file).
@@ -146,6 +148,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                               goHome: #selector(goHome),
                                               newFile: #selector(newFileAction),
                                               openClipboard: #selector(openFromClipboard),
+                                              findMoved: #selector(findMovedFiles),
+                                              removeMissing: #selector(removeMissingFiles),
                                               target: self))
         appearanceObserver = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
             guard let self, self.settings.theme == .system else { return }
