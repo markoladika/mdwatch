@@ -228,10 +228,23 @@ The path may be the agent's own view of the file; MDWatch translates it.
 and puts the cursor in it — no prompt. Once it starts with a heading, a save offers that
 heading as the file's name.
 
-From Finder: right-click a folder or the empty space inside one → **New Markdown File in
-MDWatch**. If the item is missing, enable MDWatch under System Settings → General → Login
-Items & Extensions → Finder Extensions. There is also a toolbar button: ⌘-drag
-`MDWatch.app/Contents/Resources/New Markdown File.app` into a Finder window's toolbar.
+### In Finder
+
+| Where | What you get |
+|---|---|
+| Toolbar | An **MDWatch** button: *New Markdown File Here*, and *Open … in MDWatch* for selected Markdown files. Works in every folder, iCloud Drive included. |
+| Right-click a Markdown file | **Open in MDWatch** |
+| Right-click a folder, or the empty space in one | **New Markdown File in MDWatch** |
+| Right-click a folder → Services | **New Markdown File in MDWatch** (works where the extension's items do not appear) |
+| Select a path in any app → Services | **Open in MDWatch** |
+| Double-click, Open With, drop on the Dock icon | the file opens |
+| Dock menu, Apple menu → Recent Items | files opened lately |
+| Space bar | macOS itself renders Markdown in Quick Look since version 27; MDWatch adds nothing there |
+
+The toolbar button and the right-click items come from a Finder extension. If they are
+missing, enable MDWatch under System Settings → General → Login Items & Extensions → Finder
+Extensions. The extension watches your home folder and mounted drives, not the whole disk,
+and creates nothing itself: it hands MDWatch a `mdwatch://` link.
 
 ### When an agent changes a file you are editing
 

@@ -28,6 +28,7 @@ mkdir -p "$MACOS" "$RES"
 cp ".build/release/MDWatchApp" "$MACOS/$APP_NAME"
 
 cp Resources/index.html \
+   Resources/app.css \
    Resources/toastui-editor-all.min.js \
    Resources/toastui-editor.min.css \
    Resources/cm-markdown.min.js \
@@ -35,12 +36,8 @@ cp Resources/index.html \
 [ -f "Resources/AppIcon.icns" ] && cp Resources/AppIcon.icns "$RES/"   # REQ-403
 [ -f "Resources/MarkdownDoc.icns" ] && cp Resources/MarkdownDoc.icns "$RES/"   # REQ-1723
 
-# The `mdw` command, and the Finder toolbar button that makes a new file in the folder of
-# the front Finder window. Both only build a mdwatch:// link and hand it to the system.
+# The `mdw` command. It only builds a mdwatch:// link and hands it to the system.
 install -m 755 scripts/mdw "$RES/mdw"
-osacompile -o "$RES/New Markdown File.app" scripts/new-file-here.applescript 2>/dev/null \
-  && cp Resources/AppIcon.icns "$RES/New Markdown File.app/Contents/Resources/applet.icns" \
-  || echo "   (Finder toolbar button skipped: osacompile failed)"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -86,7 +83,6 @@ cat > "$APP/Contents/Info.plist" <<PLIST
       <key>NSRequiredContext</key><dict><key>NSApplicationIdentifier</key><string>com.apple.finder</string></dict>
     </dict>
   </array>
-  <key>NSAppleEventsUsageDescription</key><string>The MDWatch Finder button asks Finder which folder its front window shows.</string>
 
   <!-- REQ-404 — double-clicking a Markdown file opens it here.
        Viewer, not Editor: MDWatch does not own these files, it reads them, and
@@ -144,8 +140,9 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# Finder's right-click menu: "New Markdown File in MDWatch", on a folder or on empty space.
-# A Finder Sync extension — the only thing that can put an item there.
+# MDWatch in Finder: a toolbar button, "Open in MDWatch" on Markdown files, and "New
+# Markdown File in MDWatch" on a folder or the empty space in one. A Finder Sync extension
+# is the only thing that can put items there.
 echo "==> Building the Finder extension…"
 EXT="$APP/Contents/PlugIns/MDWatchFinderSync.appex"
 mkdir -p "$EXT/Contents/MacOS"

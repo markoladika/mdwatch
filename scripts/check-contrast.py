@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """REQ-1403 / DESIGN.md DM6 — contrast is verified, never assumed.
 
-Parses the token blocks out of Resources/index.html and checks every text-on-surface
+Parses the token blocks out of Resources/app.css and checks every text-on-surface
 pair against WCAG AA in BOTH themes. Fails the build on a violation.
 
 WCAG AA: 4.5:1 for body text, 3.0:1 for large text (>=18.66px bold or >=24px).
@@ -46,7 +46,7 @@ PAIRS = [
 ]
 
 def main():
-    css = pathlib.Path("Resources/index.html").read_text()
+    css = pathlib.Path("Resources/app.css").read_text()
     themes = {"light": tokens(css, ":root"), "dark": tokens(css, '[data-theme="dark"]')}
     # Dark inherits anything it does not override.
     themes["dark"] = {**themes["light"], **themes["dark"]}

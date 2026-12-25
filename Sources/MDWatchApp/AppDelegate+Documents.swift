@@ -198,6 +198,7 @@ extension AppDelegate {
             if let url {
                 self.status.clearRefreshed(url)      // opening it IS the acknowledgement (REQ-1513)
                 self.recents.record(url)             // REQ-118
+                NSDocumentController.shared.noteNewRecentDocumentURL(url)   // the Dock menu, Recent Items
                 EventLog.emit("open.start", ["path": url.path])
                 self.document.open(url)
             } else {

@@ -16,8 +16,22 @@ LSREG=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchService
 
 [ -d "$SRC" ] || { echo "No $SRC. Run ./build.sh first."; exit 1; }
 
-pkill -f "MDWatch.app/Contents/MacOS" 2>/dev/null || true
-sleep 1
+# Ask a running MDWatch to quit — never kill it. A quit lets it save, or ask about, unsaved
+# work; a kill would throw that work away. If it is still running after the wait, it is
+# asking the user something: stop here and let them answer.
+if pgrep -f "$DEST/Contents/MacOS/MDWatch\$" >/dev/null 2>&1; then
+  echo "==> Asking the running MDWatch to quit…"
+  osascript -e 'tell application id "app.mdwatch.MDWatch" to quit' >/dev/null 2>&1 || true
+  for _ in $(seq 1 20); do
+    pgrep -f "$DEST/Contents/MacOS/MDWatch\$" >/dev/null 2>&1 || break
+    sleep 0.5
+  done
+  if pgrep -f "$DEST/Contents/MacOS/MDWatch\$" >/dev/null 2>&1; then
+    echo "MDWatch is still running — it is probably asking about unsaved changes."
+    echo "Answer it, then run this script again. Nothing was installed."
+    exit 1
+  fi
+fi
 
 # Every copy sharing this bundle id competes to be the handler, and LaunchServices
 # does not prefer /Applications. A stale build directory silently wins, and then the
