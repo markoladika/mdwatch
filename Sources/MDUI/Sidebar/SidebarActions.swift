@@ -118,8 +118,7 @@ extension SidebarViewController {
 
     public func addNeighbours(_ urls: [URL], to containerID: UUID) {
         guard store.add(urls, to: containerID) > 0 else { return }
-        reload()
-        if urls.count == 1 { mark(urls[0]) }
+        reload()        // keeps the highlight on the document that is open, not on what was added
     }
 
     @objc func addClickedNeighbours() {
