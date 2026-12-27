@@ -18,6 +18,27 @@ protocol FileTransport {
     func move(_ path: String, to destination: String) throws
     var hasTrash: Bool { get }
     func delete(_ path: String) throws
+    /// Writes only if the file still holds `base` (see FileSystemPort).
+    func write(_ text: String, encoding: UInt, to path: String, ifStill base: String?) throws -> WriteOutcome
+    /// (path, line, text) for the lines containing `query`.
+    func search(_ query: String, in paths: [String], limit: Int) throws -> [(path: String, line: Int, text: String)]
+}
+
+extension FileTransport {
+    func write(_ text: String, encoding: UInt, to path: String, ifStill base: String?) throws -> WriteOutcome {
+        let disk = try exists(path) ? try read(path) : nil
+        guard Conflict.mayWrite(base: base, disk: disk?.text, mine: text) else { return .refused(disk!) }
+        return .wrote(try write(text, encoding: encoding, to: path))
+    }
+
+    func search(_ query: String, in paths: [String], limit: Int) throws -> [(path: String, line: Int, text: String)] {
+        var hits: [(String, Int, String)] = []
+        for path in paths where hits.count < limit {
+            guard let text = try? read(path).text else { continue }
+            hits += ContentSearch.lines(matching: query, in: text).map { (path, $0.line, $0.text) }
+        }
+        return Array(hits.prefix(limit))
+    }
 }
 
 struct LocalTransport: FileTransport {

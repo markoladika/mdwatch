@@ -37,6 +37,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let status = FileStatus()
     let agentPort: AgentPort = ClipboardAdapter()
     let watchdog = MainThreadWatchdog()
+    /// The earlier texts of each file. A test run keeps its own, like its settings.
+    let versionStore: VersionStorePort = {
+        let suite = ProcessInfo.processInfo.environment["MDWATCH_DEFAULTS_SUITE"]
+        return VersionStoreAdapter(directory: suite.map {
+            URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true).appendingPathComponent($0 + "-versions", isDirectory: true)
+        } ?? Paths.applicationSupport.appendingPathComponent("versions", isDirectory: true))
+    }()
 
     lazy var bridge = EditorBridge(resourceURL: Bundle.main.resourceURL!)
     lazy var editor = EditorViewController(bridge: bridge, document: document, saver: saver)
@@ -62,6 +69,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             EventLog.emit("open.route", ["source": "quickopen", "text": url.path])
             self?.show(Resolution(url: url, line: line, via: "quick open"))
         }
+        p.searchContents = { [weak self] query, found in self?.searchLibrary(query, completion: found) }
         return p
     }()
     lazy var machinesPanel: MachinesPanel = {
@@ -98,6 +106,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var focusWhenLoaded = false
     /// Files this app wrote a moment ago; their change notice is our own.
     var savedByUs: [String: Date] = [:]
+    /// The versions of the open file that have been seen here, newest first.
+    var versions: [FileVersion] = []
+    /// The heading to show once the document being opened has loaded.
+    var pendingAnchor: String?
+    var history = NavigationHistory()
+    /// Set by Back/Forward for the one switch it causes: the history as it will be.
+    var historyMove: NavigationHistory?
     /// True while a switch is waiting for a save to land. A second request in that time
     /// is dropped: several paths both select a row AND ask for the document, and asking
     /// twice would raise the unsaved-changes prompt twice.
@@ -139,6 +154,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         editor.onSaveRequested = { [weak self] in self?.saver.save() }       // REQ-123
         editor.onHomeAction = { [weak self] action, path in self?.handleHome(action, path) }
         editor.onBannerAction = { [weak self] in self?.stripAction($0) }
+        editor.onLink = { [weak self] in self?.followLink($0) }
+        editor.onChangesAction = { [weak self] action, id in self?.changesAction(action, id) }
+        editor.onCommand = { [weak self] in self?.perform(command: $0) }
         bridge.onFilesDropped = { [weak self] urls in
             // Dropped on the window: place and show each, in the order dropped, so the
             // last one is the one left on screen. These are real files handed over by the
@@ -169,6 +187,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                               findMoved: #selector(findMovedFiles),
                                               removeMissing: #selector(removeMissingFiles),
                                               machines: #selector(showMachines),
+                                              reading: .init(find: #selector(findAction),
+                                                             findNext: #selector(findNextAction),
+                                                             findPrevious: #selector(findPreviousAction),
+                                                             searchFiles: #selector(showQuickOpen),
+                                                             showChanges: #selector(showChangesAction),
+                                                             back: #selector(goBack),
+                                                             forward: #selector(goForward)),
                                               target: self))
         appearanceObserver = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
             guard let self, self.settings.theme == .system else { return }
@@ -186,13 +211,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if Automation.isEnabled { watchdog.start() }   // a measuring tool for test runs, not for daily use
         Automation.listen { [weak self] in self?.automate($0) }
         // One runloop turn later: the window is up and the main thread is free again.
-        DispatchQueue.main.async { EventLog.emit("launch.ready", ["ms": EventLog.uptimeMs]) }
+        DispatchQueue.main.async { [weak self] in
+            EventLog.emit("launch.ready", ["ms": EventLog.uptimeMs])
+            // The greyed files beside the tracked ones: listed at launch too, not only
+            // after the library is edited — after a restart they were simply absent.
+            self?.sidebar.refreshNeighbours()
+        }
     }
 
     /// Coming to the front is when to look at what nothing reports on: a mounted drive
     /// whose server sends no notices, a machine whose connection dropped. No timer does it.
     func applicationDidBecomeActive(_ notification: Notification) {
         monitor.refresh()
+        sidebar.refreshNeighbours()       // a file an agent made meanwhile shows up greyed
     }
 
     private func buildWindow() {

@@ -39,6 +39,14 @@ public enum FileSystemError: Error, Equatable {
     case remote(String)
 }
 
+/// How a guarded write ended.
+public enum WriteOutcome: Equatable {
+    case wrote(Date?)
+    /// The file no longer holds what the writer last saw. Nothing was written; this is
+    /// what is there.
+    case refused(FileContents)
+}
+
 /// Files, wherever they live.
 ///
 /// Every primitive BLOCKS and may block for a long time on a network volume. None may be
@@ -50,6 +58,12 @@ public protocol FileSystemPort {
     /// Atomic: the whole file lands or none of it does. Returns the new modification date.
     @discardableResult
     func write(_ text: String, encoding: UInt, to url: URL) throws -> Date?
+    /// Writes `text` only if the file still holds `base` (or already holds `text`, or is
+    /// not there) — the check and the write as ONE call, so a file on another machine
+    /// costs one trip, not three. `base` is nil for a file that was never read.
+    func write(_ text: String, encoding: UInt, to url: URL, ifStill base: String?) throws -> WriteOutcome
+    /// The lines containing `query` in each of `urls`; at most `limit` hits in all.
+    func search(_ query: String, in urls: [URL], limit: Int) -> [SearchHit]
     /// Stamps for the files that exist; a missing file is simply absent from the answer.
     func stamps(of urls: [URL]) -> [URL: FileStamp]
     func exists(_ url: URL) -> Bool
@@ -70,6 +84,21 @@ public protocol FileSystemPort {
 }
 
 public extension FileSystemPort {
+    func write(_ text: String, encoding: UInt, to url: URL, ifStill base: String?) throws -> WriteOutcome {
+        let disk = exists(url) ? try read(url) : nil
+        guard Conflict.mayWrite(base: base, disk: disk?.text, mine: text) else { return .refused(disk!) }
+        return .wrote(try write(text, encoding: encoding, to: url))
+    }
+
+    func search(_ query: String, in urls: [URL], limit: Int) -> [SearchHit] {
+        var hits: [SearchHit] = []
+        for url in urls where hits.count < limit {
+            guard let text = try? read(url).text else { continue }
+            hits += ContentSearch.lines(matching: query, in: text).map { SearchHit(url: url, line: $0.line, text: $0.text) }
+        }
+        return Array(hits.prefix(limit))
+    }
+
     /// Long enough for a slow share, short enough that the user is told.
     static var defaultDeadline: TimeInterval { 5 }
 

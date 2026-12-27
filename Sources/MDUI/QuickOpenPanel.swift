@@ -36,6 +36,15 @@ public final class QuickOpenPanel: NSObject, NSTextFieldDelegate,
     private var resignObserver: NSObjectProtocol?
 
     private var rows: [Row] = []
+    /// The three sources of rows: tracked files by name, what the resolver found, and
+    /// lines inside files. Each answers in its own time.
+    private var tracked: [Row] = []
+    private var found: [Row] = []
+    private var inFiles: [Row] = []
+    private var outcome: ResolveOutcome?
+
+    /// Finds the words in the library's files. Reads files, so it answers later.
+    public var searchContents: ((String, @escaping ([SearchHit]) -> Void) -> Void)?
     /// Bumped on every keystroke; an answer for an older query is dropped.
     private var generation = 0
     private var isLooking = false
@@ -76,7 +85,7 @@ public final class QuickOpenPanel: NSObject, NSTextFieldDelegate,
         let root = NSView()
 
         field = NSTextField()
-        field.placeholderString = "Paste any path or link, or type part of a name"
+        field.placeholderString = "Paste a path or link, type part of a name, or words to find in your files"
         field.font = .systemFont(ofSize: 15)
         field.isBezeled = false
         field.drawsBackground = false
@@ -193,7 +202,9 @@ public final class QuickOpenPanel: NSObject, NSTextFieldDelegate,
         debounce?.cancel()
 
         // Tracked files answer at once; they need no disk.
-        rows = QuickOpen.search(query, in: store.containers).map { Row(url: $0.url, detail: $0.container) }
+        tracked = QuickOpen.search(query, in: store.containers).map { Row(url: $0.url, detail: $0.container) }
+        found = []; inFiles = []; outcome = nil
+        rows = tracked
         let empty = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         isLooking = !empty
         render(empty ? "Paste a path or link from this Mac or another machine, or type part of a file name" : "Looking…")
@@ -204,27 +215,39 @@ public final class QuickOpenPanel: NSObject, NSTextFieldDelegate,
             self?.resolve(query) { [weak self] outcome in
                 guard let self, asked == self.generation, self.panel != nil else { return }
                 self.isLooking = false
-                self.merge(outcome)
+                self.outcome = outcome
+                self.found = (outcome?.matches ?? []).map {
+                    Row(url: $0.url, detail: $0.via + " — " + $0.url.deletingLastPathComponent().path, line: $0.line)
+                }
+                self.merge()
                 if self.openWhenFound { self.openSelected() }
+            }
+            // A pasted path is a file to find, not words to look for inside files.
+            guard !query.contains("/") else { return }
+            self?.searchContents?(query) { [weak self] hits in
+                guard let self, asked == self.generation, self.panel != nil else { return }
+                self.inFiles = hits.map { Row(url: $0.url, detail: "line \($0.line):  \($0.text)", line: $0.line) }
+                if !self.isLooking { self.merge() }
             }
         }
         debounce = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: work)
     }
 
-    private func merge(_ outcome: ResolveOutcome?) {
-        let found = (outcome?.matches ?? []).map {
-            Row(url: $0.url, detail: $0.via + " — " + $0.url.deletingLastPathComponent().path, line: $0.line)
-        }
-        // What the resolver found leads; tracked matches it did not mention follow.
-        rows = found + rows.filter { row in !found.contains { $0.url == row.url } }
+    private func merge() {
+        // What the resolver found leads; tracked matches it did not mention follow; lines
+        // inside files come last.
+        let chosen = table.selectedRow >= 0 && table.selectedRow < rows.count ? rows[table.selectedRow] : nil
+        rows = found + tracked.filter { row in !found.contains { $0.url == row.url } } + inFiles
+        defer { if let chosen, let at = rows.firstIndex(of: chosen), at > 0 { table.selectRowIndexes(IndexSet(integer: at), byExtendingSelection: false) } }
         if rows.isEmpty {
             let tried = (outcome?.tried ?? []).prefix(6).joined(separator: " · ")
             render(tried.isEmpty ? "Nothing found" : "Nothing found. Looked in: " + tried)
         } else if outcome?.certain != nil {
             render("Return opens " + rows[0].url.path)
         } else {
-            render("\(rows.count) match\(rows.count == 1 ? "" : "es") — choose one")
+            let lines = inFiles.isEmpty ? "" : " · \(inFiles.count) line\(inFiles.count == 1 ? "" : "s") in files"
+            render("\(rows.count - inFiles.count) file\(rows.count - inFiles.count == 1 ? "" : "s")\(lines) — choose one")
         }
     }
 

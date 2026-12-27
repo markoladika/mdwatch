@@ -22,6 +22,12 @@ public final class EditorViewController: NSViewController {
     public var onSendRequested: (() -> Void)?
     /// REQ-123 — ⌘S arrived in the web layer, which is the only place it arrives.
     public var onSaveRequested: (() -> Void)?
+    /// A link in the document was clicked.
+    public var onLink: ((String) -> Void)?
+    /// The change view asked for another version (`pick`, id) or closed.
+    public var onChangesAction: ((String, String) -> Void)?
+    /// A host shortcut arrived in the web layer: back, forward, showChanges, searchFiles.
+    public var onCommand: ((String) -> Void)?
     /// REQ-118 — a click on the home screen: an action name, and a path for `open`.
     public var onHomeAction: ((String, String) -> Void)?
 
@@ -57,6 +63,12 @@ public final class EditorViewController: NSViewController {
                 self.onHomeAction?(action, path)
             case .saveRequested:
                 self.onSaveRequested?()
+            case .link(let href):
+                self.onLink?(href)
+            case .changes(let action, let id):
+                self.onChangesAction?(action, id)
+            case .command(let name):
+                self.onCommand?(name)
             }
         }
     }

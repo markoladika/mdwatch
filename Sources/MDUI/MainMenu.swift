@@ -22,7 +22,19 @@ public enum MainMenu {
         public let findMoved: Selector
         public let removeMissing: Selector
         public let machines: Selector
+        public let reading: Reading
         public let target: AnyObject
+
+        /// Finding, moving between files, and seeing what changed.
+        public struct Reading {
+            public let find, findNext, findPrevious, searchFiles, showChanges, back, forward: Selector
+            public init(find: Selector, findNext: Selector, findPrevious: Selector, searchFiles: Selector,
+                        showChanges: Selector, back: Selector, forward: Selector) {
+                self.find = find; self.findNext = findNext; self.findPrevious = findPrevious
+                self.searchFiles = searchFiles; self.showChanges = showChanges
+                self.back = back; self.forward = forward
+            }
+        }
 
         public init(addFiles: Selector, save: Selector, newContainer: Selector,
                     toggleSidebar: Selector, settings: Selector, sendToAgent: Selector,
@@ -34,7 +46,9 @@ public enum MainMenu {
                     findMoved: Selector,
                     removeMissing: Selector,
                     machines: Selector,
+                    reading: Reading,
                     target: AnyObject) {
+            self.reading = reading
             self.sendToAgent = sendToAgent
             self.zoomIn = zoomIn
             self.zoomOut = zoomOut
@@ -128,6 +142,16 @@ public enum MainMenu {
         edit.addItem(withTitle: "Select All",
                      action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         edit.addItem(.separator())
+        for (title, key, shift, action) in [("Find…", "f", false, actions.reading.find),
+                                            ("Find Next", "g", false, actions.reading.findNext),
+                                            ("Find Previous", "g", true, actions.reading.findPrevious),
+                                            ("Search in Files…", "f", true, actions.reading.searchFiles)] {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            item.keyEquivalentModifierMask = shift ? [.command, .shift] : [.command]
+            item.target = actions.target
+            edit.addItem(item)
+        }
+        edit.addItem(.separator())
         // REQ-1609
         let send = NSMenuItem(title: "Send to Agent…", action: actions.sendToAgent,
                               keyEquivalent: "A")
@@ -153,7 +177,22 @@ public enum MainMenu {
             item.target = actions.target
             view.addItem(item)
         }
+        view.addItem(.separator())
+        let changed = NSMenuItem(title: "Show Changes", action: actions.reading.showChanges, keyEquivalent: "d")
+        changed.keyEquivalentModifierMask = [.command, .shift]
+        changed.target = actions.target
+        view.addItem(changed)
         viewItem.submenu = view
+
+        let goItem = NSMenuItem()
+        main.addItem(goItem)
+        let go = NSMenu(title: "Go")
+        for (title, key, action) in [("Back", "[", actions.reading.back), ("Forward", "]", actions.reading.forward)] {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            item.target = actions.target
+            go.addItem(item)
+        }
+        goItem.submenu = go
 
         return main
     }

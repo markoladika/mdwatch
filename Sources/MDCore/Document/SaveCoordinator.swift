@@ -58,15 +58,8 @@ public final class SaveCoordinator {
         let fs = document.fs
         if trip.url == document.currentURL { document.textBeingWritten = text }
 
-        enum Step { case wrote(Date?), refused(FileContents) }
-
-        fs.run({ () throws -> Step in
-            let disk = fs.exists(trip.url) ? try fs.read(trip.url) : nil
-            guard Conflict.mayWrite(base: trip.base, disk: disk?.text, mine: text) else {
-                return .refused(disk!)
-            }
-            return .wrote(try fs.write(text, encoding: trip.encoding, to: trip.url))
-        }) { [weak self] result in
+        // The check against the disk and the write are one call (one trip to a machine).
+        fs.run({ try fs.write(text, encoding: trip.encoding, to: trip.url, ifStill: trip.base) }) { [weak self] result in
             guard let self else { return }
             self.trip = nil
             let stillOpen = (trip.url == self.document.currentURL)

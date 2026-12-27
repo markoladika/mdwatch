@@ -28,6 +28,12 @@ public enum EditorMessage {
     case saveRequested
     /// A button on the status strip was pressed.
     case banner(action: String)
+    /// A link in the document was clicked. What it points at is for the host to decide.
+    case link(href: String)
+    /// The change view: another version was picked (`pick`, with its id), or it closed.
+    case changes(action: String, id: String)
+    /// A shortcut the editor received that belongs to the host: back, forward, …
+    case command(String)
 }
 
 /// The status strip above the document: loading, cannot-read, conflict. Never modal.
@@ -47,11 +53,13 @@ public struct Banner: Equatable {
     /// What a conflict's "Show Diff" compares the editor's text against.
     public var theirs: String?
     public var hideAfterMs: Int?
+    /// An earlier text of the document. The strip adds how much differs from it.
+    public var since: String?
 
     public init(_ kind: Kind, _ text: String, actions: [Action] = [],
-                theirs: String? = nil, hideAfterMs: Int? = nil) {
+                theirs: String? = nil, hideAfterMs: Int? = nil, since: String? = nil) {
         self.kind = kind; self.text = text; self.actions = actions
-        self.theirs = theirs; self.hideAfterMs = hideAfterMs
+        self.theirs = theirs; self.hideAfterMs = hideAfterMs; self.since = since
     }
 }
 
@@ -150,6 +158,12 @@ public final class EditorBridge: NSObject, WKScriptMessageHandler, WKNavigationD
             onMessage?(.saveRequested)
         case "banner":
             onMessage?(.banner(action: body["action"] as? String ?? ""))
+        case "link":
+            onMessage?(.link(href: body["href"] as? String ?? ""))
+        case "changes":
+            onMessage?(.changes(action: body["action"] as? String ?? "", id: body["id"] as? String ?? ""))
+        case "command":
+            onMessage?(.command(body["name"] as? String ?? ""))
         case "automationReport":
             onAutomationReport?(body)
         case "home":
@@ -207,10 +221,21 @@ public final class EditorBridge: NSObject, WKScriptMessageHandler, WKNavigationD
         ]
         if let theirs = banner.theirs { payload["theirs"] = theirs }
         if let ms = banner.hideAfterMs { payload["hideAfter"] = ms }
+        if let since = banner.since { payload["since"] = since }
         guard let data = try? JSONSerialization.data(withJSONObject: payload),
               let json = String(data: data, encoding: .utf8) else { return }
         send("setBanner(\(Self.jsString(json)))")
     }
+
+    /// Lays the change view over the document. `json`: the versions to choose from and
+    /// the text of the one to compare with (see web/changes.js).
+    public func showChanges(_ json: String) { send("showChanges(\(Self.jsString(json)))") }
+
+    public func showFind() { send("showFind()") }
+    public func findStep(back: Bool) { send("findStep(\(back))") }
+
+    /// Scrolls to the heading a link's `#name` means.
+    public func revealAnchor(_ name: String) { send("revealAnchor(\(Self.jsString(name)))") }
 
     /// REQ-1109 — switch between rendered preview and Markdown source.
     /// Dirty state and content are preserved across the switch.

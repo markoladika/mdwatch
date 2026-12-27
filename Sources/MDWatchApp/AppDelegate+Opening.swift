@@ -50,6 +50,7 @@ extension AppDelegate {
     }
 
     func nothingFound(_ text: String, _ tried: [String]) {
+        pendingAnchor = nil
         let asked = text.count > 80 ? text.prefix(80) + "…" : Substring(text)
         let looked = tried.isEmpty ? "" : " Looked in: " + tried.prefix(5).joined(separator: " · ")
         show(Banner(.error, "No file found for \u{201C}\(asked)\u{201D}." + looked,
@@ -89,6 +90,10 @@ extension AppDelegate {
         if url == document.currentURL, let line = resolution.line {
             pendingLine = nil
             editor.revealLine(line)       // already open: just go to the line
+        }
+        if url == document.currentURL, let anchor = pendingAnchor {
+            pendingAnchor = nil
+            bridge.revealAnchor(anchor)
         }
         selectDocument(url)
         sidebar.mark(url)

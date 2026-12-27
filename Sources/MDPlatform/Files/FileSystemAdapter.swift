@@ -106,6 +106,31 @@ public final class FileSystemAdapter: FileSystemPort {
         try via(url) { try $0.write(text, encoding: encoding, to: $1) }
     }
 
+    public func write(_ text: String, encoding: UInt, to url: URL, ifStill base: String?) throws -> WriteOutcome {
+        try via(url) { try $0.write(text, encoding: encoding, to: $1, ifStill: base) }
+    }
+
+    public func search(_ query: String, in urls: [URL], limit: Int) -> [SearchHit] {
+        dispatchPrecondition(condition: .notOnQueue(.main))
+        var out: [SearchHit] = []
+        // Grouped so a remote machine is asked once for all of its files.
+        for (_, group) in Dictionary(grouping: urls, by: transportKey(for:)) where out.count < limit {
+            let routed = group.map { ($0, route($0.path)) }
+            guard let first = routed.first else { continue }
+            var named = Dictionary(routed.map { ($0.1.path, $0.0) }, uniquingKeysWith: { a, _ in a })
+            var hits: [(path: String, line: Int, text: String)]
+            do {
+                hits = try first.1.transport.search(query, in: routed.map { $0.1.path }, limit: limit - out.count)
+            } catch {
+                if let host = first.1.host { markUnreachable(host, "\(error)") }
+                named = Dictionary(group.map { ($0.path, $0) }, uniquingKeysWith: { a, _ in a })
+                hits = (try? local.search(query, in: group.map(\.path), limit: limit - out.count)) ?? []
+            }
+            out += hits.compactMap { hit in named[hit.path].map { SearchHit(url: $0, line: hit.line, text: hit.text) } }
+        }
+        return out
+    }
+
     public func stamps(of urls: [URL]) -> [URL: FileStamp] {
         dispatchPrecondition(condition: .notOnQueue(.main))
         var out: [URL: FileStamp] = [:]

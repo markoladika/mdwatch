@@ -55,6 +55,27 @@ extension AppDelegate {
         case "drop":
             // What the web view reports when files are dropped on it.
             bridge.onFilesDropped?((query["paths"] ?? "").split(separator: "\n").map { URL.file(String($0)) })
+        case "changes":
+            if let pick = query["pick"].flatMap(Int.init), versions.indices.contains(pick) {
+                presentChanges(against: versions[pick])
+            } else {
+                showChangesAction()
+            }
+        case "link":
+            followLink(query["href"] ?? "")
+        case "clicklink":
+            bridge.automation("automationClickLink", query["part"] ?? "")
+        case "back":
+            goBack()
+        case "forward":
+            goForward()
+        case "find":
+            bridge.automation("automationFind", query["text"] ?? "")
+        case "search":
+            searchLibrary(query["text"] ?? "") { hits in
+                EventLog.emit("automation.search", ["id": id, "hits": hits.map {
+                    ["path": $0.url.path, "line": $0.line, "text": $0.text] as [String: Any] }])
+            }
         case "findMoved":
             findMovedFiles()
         case "removeMissing":
@@ -87,6 +108,9 @@ extension AppDelegate {
                 state["preview"] = self.previewURL?.path ?? ""
                 state["dirty"] = self.document.isDirty
                 state["conflict"] = self.document.conflict != nil
+                state["versions"] = self.versions.map { $0.origin.rawValue }
+                state["canGoBack"] = self.history.canGoBack
+                state["canGoForward"] = self.history.canGoForward
                 state["longestStallMs"] = self.watchdog.takeLongestStallMs()
                 EventLog.emit("automation.state", state)
             }

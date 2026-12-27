@@ -57,6 +57,48 @@ final class SSHTransportTests: XCTestCase {
         XCTAssertEqual(try ssh.read(path).text, "changed in place on the server\n")
     }
 
+    func testAGuardedWriteLandsWhenTheFileIsWhatWasLoaded() throws {
+        let path = remoteDir + "/g.md"
+        _ = try ssh.write("base\n", encoding: FileContents.utf8, to: path)
+        guard case .wrote = try ssh.write("mine\n", encoding: FileContents.utf8, to: path, ifStill: "base\n") else {
+            return XCTFail("refused a write over an unchanged file")
+        }
+        XCTAssertEqual(shell("cat '\(path)'"), "mine\n")
+    }
+
+    func testAGuardedWriteIsRefusedAndWritesNothingWhenSomeoneElseChangedTheFile() throws {
+        let path = remoteDir + "/g2.md"
+        _ = try ssh.write("base\n", encoding: FileContents.utf8, to: path)
+        shell("printf 'theirs\\n' > '\(path)'")
+        guard case .refused(let theirs) = try ssh.write("mine\n", encoding: FileContents.utf8, to: path, ifStill: "base\n") else {
+            return XCTFail("wrote over someone else's change")
+        }
+        XCTAssertEqual(theirs.text, "theirs\n")
+        XCTAssertEqual(shell("cat '\(path)'"), "theirs\n")
+        XCTAssertEqual(shell("ls -A '\(remoteDir)'"), "g2.md\n", "a temporary file was left behind")
+    }
+
+    func testAGuardedWriteMakesANewFileAndAcceptsOneThatAlreadyHoldsTheText() throws {
+        let path = remoteDir + "/g3.md"
+        guard case .wrote = try ssh.write("new\n", encoding: FileContents.utf8, to: path, ifStill: nil) else { return XCTFail("refused a new file") }
+        guard case .wrote = try ssh.write("new\n", encoding: FileContents.utf8, to: path, ifStill: "something else") else {
+            return XCTFail("refused although the file already holds the text")
+        }
+        guard case .refused = try ssh.write("other\n", encoding: FileContents.utf8, to: path, ifStill: nil) else {
+            return XCTFail("wrote over a file that appeared where there was none")
+        }
+    }
+
+    func testSearchFindsLinesInTheListedFilesInOneCall() throws {
+        _ = try ssh.write("# A\n\nno Polling here\n", encoding: FileContents.utf8, to: remoteDir + "/s1.md")
+        _ = try ssh.write("nothing\n", encoding: FileContents.utf8, to: remoteDir + "/s2.md")
+        let hits = try ssh.search("polling", in: [remoteDir + "/s1.md", remoteDir + "/s2.md", remoteDir + "/gone.md"], limit: 10)
+        XCTAssertEqual(hits.count, 1)
+        XCTAssertEqual(hits.first?.path, remoteDir + "/s1.md")
+        XCTAssertEqual(hits.first?.line, 3)
+        XCTAssertEqual(hits.first?.text, "no Polling here")
+    }
+
     func testStampsChangeWithTheFileAndOmitWhatIsNotThere() throws {
         let a = remoteDir + "/a.md", gone = remoteDir + "/gone.md"
         _ = try ssh.write("one", encoding: FileContents.utf8, to: a)

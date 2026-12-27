@@ -57,9 +57,9 @@
   <!-- Shortcuts not already shown on a button above. -->
   <div class="keys">
     <span><kbd>&#8984;V</kbd> open a pasted path or link</span>
-    <span><kbd>&#8679;&#8984;O</kbd> open from clipboard</span>
-    <span><kbd>&#8679;&#8984;H</kbd> home</span>
-    <span><kbd>&#8984;S</kbd> save</span>
+    <span><kbd>&#8679;&#8984;F</kbd> search in files</span>
+    <span><kbd>&#8679;&#8984;D</kbd> what changed</span>
+    <span><kbd>&#8984;[</kbd> back</span>
     <span><kbd>&#8679;&#8984;A</kbd> send to agent</span>
     <span><kbd>&#8984;,</kbd> settings</span>
   </div>
@@ -67,6 +67,11 @@
 <div id="app" style="display:none"></div>
 <div id="source"></div>
 <div id="banner"><div class="line"><span class="text"></span><span class="actions"></span></div><pre></pre></div>
+<div id="find"><input type="search" placeholder="Find in document" spellcheck="false" autocomplete="off"><span class="count"></span><button class="prev" title="Previous (⇧⌘G)">&#8249;</button><button class="next" title="Next (⌘G)">&#8250;</button><button class="close" title="Close (Esc)">&#10005;</button></div>
+<div id="changes" tabindex="-1">
+  <div class="head"><span class="title"></span><span class="against">compared with <select></select></span><span class="count"></span><button class="close">Close</button></div>
+  <div class="body"></div>
+</div>
 <div id="bubble"><span class="hint"></span><button id="bubble-send">Send to Agent</button></div>
 <script src="toastui-editor-all.min.js"></script>
 <script src="cm-markdown.min.js"></script>
@@ -145,7 +150,24 @@ function enableSpellcheck(){
 
 const NOT_EDITS = ['Shift','Meta','Control','Alt','CapsLock','Escape','ArrowUp','ArrowDown',
                    'ArrowLeft','ArrowRight','Home','End','PageUp','PageDown'];
-const NOT_EDIT_SHORTCUTS = ['s','a','c','f','k',',','+','-','=','0','\\','h','q','w','n','o'];
+const NOT_EDIT_SHORTCUTS = ['s','a','c','f','g','d','k',',','+','-','=','0','\\','h','q','w','n','o','[',']'];
+
+/// Typing in the find bar or the change view is not typing in the document.
+function outsideDocument(e){ return !!(e.target.closest && e.target.closest('#find, #changes')); }
+
+// Shortcuts the editor would otherwise swallow before the menu sees them. ⌘F ⌘G belong
+// to the page; the rest are the host's and are passed on by name.
+const HOST_SHORTCUTS = { '[': 'back', ']': 'forward', 'D': 'showChanges', 'F': 'searchFiles' };
+
+function pageShortcut(e){
+  if (!(e.metaKey || e.ctrlKey) || e.altKey) return false;
+  const key = e.key.toLowerCase();
+  if (key === 'f' && !e.shiftKey) { if (hasDocument()) findBar.open(selectionOnly()); return true; }
+  if (key === 'g') { if (findBar.isOpen) { e.shiftKey ? findBar.previous() : findBar.next(); } return true; }
+  const command = HOST_SHORTCUTS[e.shiftKey ? e.key.toUpperCase() : e.key];
+  if (command && (e.shiftKey || e.key === '[' || e.key === ']')) { post({type:'command', name: command}); return true; }
+  return false;
+}
 
 window.addEventListener('keydown', function(e){
   // REQ-123 — ⌘S is caught here because the editor swallows it before AppKit sees it.
@@ -155,13 +177,16 @@ window.addEventListener('keydown', function(e){
     post({type:'saveRequested'});
     return;
   }
+  if (pageShortcut(e)) { e.preventDefault(); e.stopPropagation(); return; }
+  if (e.key === 'Escape' && changesPanel.isShown) { changesPanel.hide(); return; }
+  if (outsideDocument(e)) return;
   if (NOT_EDITS.includes(e.key)) return;
   if ((e.metaKey || e.ctrlKey) && NOT_EDIT_SHORTCUTS.includes(e.key.toLowerCase())) return;
   doc.touch();
 }, true);
 
 ['beforeinput','paste','cut','drop'].forEach(function(type){
-  window.addEventListener(type, function(){ doc.touch(); }, true);
+  window.addEventListener(type, function(e){ if (!outsideDocument(e)) doc.touch(); }, true);
 });
 
 // A formatting button is an edit too.
@@ -203,8 +228,11 @@ function applyMode(){
   }
 }
 
+function hasDocument(){ return document.getElementById('placeholder').style.display === 'none'; }
+
 // Called from Swift to load a document.
 function loadDoc(markdown){
+  changesPanel.hide();
   ensureEditor();
   showEditor();
   suppressChange = true;
@@ -214,10 +242,13 @@ function loadDoc(markdown){
   applyMode();
   suppressChange = false;
   lastReported = 'clean';
+  findBar.refresh();
   post({type:'loaded'});
 }
 
 function clearDoc(){
+  findBar.close();
+  changesPanel.hide();
   suppressChange = true;
   doc.clear();
   if (editor) editor.setMarkdown('', false);
@@ -290,7 +321,9 @@ function setBanner(payload){
   if (!data) { hideBanner(); return; }
 
   el.dataset.kind = data.kind;
-  el.querySelector('.text').textContent = data.text;
+  // `since`: an earlier text of this document — say how much differs from it.
+  const differs = data.since != null ? MDWSource.changeSummary(data.since, currentMarkdown()) : '';
+  el.querySelector('.text').textContent = data.text + (differs ? ' ' + differs + '.' : '');
   const actions = el.querySelector('.actions');
   actions.innerHTML = '';
   (data.actions || []).forEach(function(a){
@@ -392,6 +425,7 @@ function setMode(mode){
   applyMode();
   if (currentMode === 'markdown') source.focus();
   suppressChange = false;
+  findBar.refresh();
   reportChangeNow();
 }
 
@@ -415,9 +449,54 @@ function revealLine(number){
   const block = blocks.find((el) => said(el) === wanted) || blocks.find((el) => said(el).includes(wanted));
   if (!block) return;
   block.scrollIntoView({ block: 'center' });
-  block.classList.add('revealed');
-  setTimeout(function(){ block.classList.remove('revealed'); }, 1600);
+  // Painted, not set as a class: the editor puts back any attribute it did not write.
+  if (!(window.CSS && CSS.highlights && window.Highlight)) return;
+  const range = document.createRange();
+  range.selectNodeContents(block);
+  CSS.highlights.set('mdw-reveal', new Highlight(range));
+  clearTimeout(revealTimer);
+  revealTimer = setTimeout(function(){ CSS.highlights.delete('mdw-reveal'); }, 1600);
 }
+let revealTimer = null;
+
+/// Goes to the heading a link's `#name` means.
+function revealAnchor(name){
+  const line = MDWSource.headingLine(currentMarkdown(), name);
+  if (line) revealLine(line);
+}
+
+// ---------------------------------------------------------------- find, changes, links
+//
+// Each is a module of its own (web/find.js, web/changes.js, web/links.js); this is where
+// they meet the page.
+
+const findBar = MDWSource.createFind(document.getElementById('find'), {
+  mode: function(){ return currentMode; },
+  root: function(){ return document.querySelector('.toastui-editor-ww-container .ProseMirror'); },
+  source: ensureSource,
+  onClose: function(){ if (hasDocument()) { currentMode === 'markdown' ? ensureSource().focus() : editor && editor.focus(); } }
+});
+
+const changesPanel = MDWSource.createChanges(document.getElementById('changes'), {
+  current: currentMarkdown,
+  pick: function(id){ post({type:'changes', action:'pick', id: id}); },
+  reveal: revealLine,
+  onClose: function(){ post({type:'changes', action:'closed'}); }
+});
+
+MDWSource.installLinks(function(href){ post({type:'link', href: href}); });
+
+function showFind(){ if (hasDocument()) findBar.open(selectionOnly()); }
+function findStep(back){ if (findBar.isOpen) { back ? findBar.previous() : findBar.next(); } }
+
+/// From Swift: the versions of this document, and the text of the one to compare with.
+function showChanges(payload){
+  if (!hasDocument()) return;
+  findBar.close();
+  changesPanel.show(typeof payload === 'string' ? JSON.parse(payload) : payload);
+  document.getElementById('changes').focus();
+}
+function hideChanges(){ changesPanel.hide(); }
 
 function focusDocument(){
   if (currentMode === 'markdown') { ensureSource().focus(); return; }
@@ -483,7 +562,8 @@ document.addEventListener('selectionchange', function(){
 function updateBubble(){
   const bubble = document.getElementById('bubble');
   const selection = window.getSelection();
-  const inDocument = selection.rangeCount && selection.anchorNode &&
+  // While searching, the selection is the search's own (source view), not a passage chosen.
+  const inDocument = !findBar.isOpen && selection.rangeCount && selection.anchorNode &&
     (document.getElementById('app').contains(selection.anchorNode) ||
      document.getElementById('source').contains(selection.anchorNode));
   if (!inDocument || !selectionOnly()) { bubble.style.display = 'none'; return; }
@@ -550,7 +630,17 @@ function automationReport(id){
   post({type:'automationReport', id: id, mode: currentMode, markdown: currentMarkdown(),
         clean: !doc.isDirty(currentMarkdown()),
         focused: !!document.activeElement && document.activeElement !== document.body,
+        find: findBar.state, changes: changesPanel.state,
         banner: banner.className === '' ? '' : banner.dataset.kind + ': ' + banner.querySelector('.text').textContent});
+}
+
+function automationFind(text){ findBar.type(text); }
+/// What a click on the first link whose target contains `part` does.
+function automationClickLink(part){
+  const link = Array.from(document.querySelectorAll('#app .ProseMirror a[href]'))
+    .find(function(a){ return a.getAttribute('href').includes(part); });
+  if (link) link.dispatchEvent(new MouseEvent('click', {bubbles: true, cancelable: true}));
+  else post({type:'debug', msg: 'no link containing ' + part});
 }
 
 post({type:'ready'});

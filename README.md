@@ -262,6 +262,30 @@ within its folder's name, and re-points the row when exactly one such file exist
 there are two it leaves the row alone and says so: choosing between copies is yours. **File
 → Remove Missing Files…** drops the rows that are left. Neither touches a file on disk.
 
+### Seeing what an agent changed
+
+MDWatch remembers what a file said each time you see it here (a few versions per file, kept in
+`~/Library/Application Support/MDWatch/versions`, never beside your files).
+
+- An agent rewrites the open file: the strip says `Reloaded: PLAN.md changed on disk. 3 added, 1 removed · lines 10–14.` with **Show Changes**.
+- You open a file that changed since you last saw it, even days ago: the strip says so, with **Show Changes**.
+- **View > Show Changes** (⇧⌘D) at any time: the document against the version before, added lines green, removed lines red, the changed words marked, unchanged stretches folded. Pick an older version from the menu at the top. Click a line to go to it. Esc closes.
+
+Your own saves are never reported as someone else's change.
+
+### Finding things
+
+- **⌘F** finds in the open document, in either view; ⌘G and ⇧⌘G step through the matches.
+- **⇧⌘F** (or ⌘K) searches inside every file in your containers and the greyed files beside them, on this Mac and on other machines. Return opens the file at that line.
+
+### Links between files
+
+A click on a link in the formatted view opens what it points at: another Markdown file (relative
+to the file you are in, with `#heading` or `:line`), a heading in the same file, or a web page in
+your browser. ⌥-click puts the cursor in the link instead. A path written as `code`, and any link
+or path in the source view, opens with ⌘-click. **⌘[** and **⌘]** go back and forward through the
+files you have shown (also in the Go menu).
+
 ### When an agent changes a file you are editing
 
 Nothing is discarded and nothing is overwritten. A strip above the document says the file

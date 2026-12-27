@@ -138,10 +138,7 @@ class App:
                 os.remove(self._log)
         if self.keep:
             return
-        subprocess.run(["defaults", "delete", self.suite], capture_output=True)
-        plist = os.path.expanduser(f"~/Library/Preferences/{self.suite}.plist")
-        if os.path.exists(plist):
-            os.remove(plist)
+        forget(self.suite)
 
     def __enter__(self):
         return self.start()
@@ -248,6 +245,15 @@ class App:
         token = uuid.uuid4().hex[:8]
         self.send("automation/save", id=token)
         return self.wait("automation.saved", lambda e: e.get("id") == token, timeout)["outcome"]
+
+
+def forget(suite):
+    """Removes everything a run kept under its suite: its settings and its file versions."""
+    subprocess.run(["defaults", "delete", suite], capture_output=True)
+    plist = os.path.expanduser(f"~/Library/Preferences/{suite}.plist")
+    if os.path.exists(plist):
+        os.remove(plist)
+    shutil.rmtree(os.path.join(tempfile.gettempdir(), suite + "-versions"), ignore_errors=True)
 
 
 S20 = {"name": "s20", "localRoot": "/Volumes/dev", "remoteRoot": "/home/marko/dev",

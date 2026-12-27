@@ -18,19 +18,97 @@ function lcsTable(a, b) {
   return table;
 }
 
+/// Above this many cell comparisons the middle of the two texts is shown as replaced
+/// rather than aligned: the table would take hundreds of megabytes.
+const LARGEST_TABLE = 6_000_000;
+
 /// [{op:' '|'+'|'-', text, before, after}] — 1-based line numbers on each side.
-function diffLines(a, b) {
-  const table = lcsTable(a, b);
+///
+/// Lines the two texts share at the start and at the end are matched directly; only what
+/// lies between is aligned. An agent's edit to a long file is usually a few lines.
+export function diffLines(a, b) {
+  let head = 0;
+  while (head < a.length && head < b.length && a[head] === b[head]) head++;
+  let tail = 0;
+  while (tail < a.length - head && tail < b.length - head &&
+         a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
+
   const rows = [];
+  for (let k = 0; k < head; k++) rows.push({ op: " ", text: a[k], before: k + 1, after: k + 1 });
+
+  const am = a.slice(head, a.length - tail), bm = b.slice(head, b.length - tail);
   let i = 0, j = 0;
-  while (i < a.length && j < b.length) {
-    if (a[i] === b[j]) { rows.push({ op: " ", text: a[i], before: i + 1, after: j + 1 }); i++; j++; }
-    else if (table[i + 1][j] >= table[i][j + 1]) { rows.push({ op: "-", text: a[i], before: i + 1, after: null }); i++; }
-    else { rows.push({ op: "+", text: b[j], before: null, after: j + 1 }); j++; }
+  if (am.length * bm.length <= LARGEST_TABLE) {
+    const table = lcsTable(am, bm);
+    while (i < am.length && j < bm.length) {
+      if (am[i] === bm[j]) { rows.push({ op: " ", text: am[i], before: head + i + 1, after: head + j + 1 }); i++; j++; }
+      else if (table[i + 1][j] >= table[i][j + 1]) { rows.push({ op: "-", text: am[i], before: head + i + 1, after: null }); i++; }
+      else { rows.push({ op: "+", text: bm[j], before: null, after: head + j + 1 }); j++; }
+    }
   }
-  while (i < a.length) rows.push({ op: "-", text: a[i], before: i + 1, after: null }), i++;
-  while (j < b.length) rows.push({ op: "+", text: b[j], before: null, after: j + 1 }), j++;
+  while (i < am.length) rows.push({ op: "-", text: am[i], before: head + i + 1, after: null }), i++;
+  while (j < bm.length) rows.push({ op: "+", text: bm[j], before: null, after: head + j + 1 }), j++;
+
+  for (let k = 0; k < tail; k++) {
+    rows.push({ op: " ", text: a[a.length - tail + k], before: a.length - tail + k + 1, after: b.length - tail + k + 1 });
+  }
   return rows;
+}
+
+/// The part of a changed line that differs from its counterpart, as [from, to) — or null
+/// when the two lines have too little in common for that to say anything.
+export function changedSpan(line, other) {
+  let head = 0;
+  const shortest = Math.min(line.length, other.length);
+  while (head < shortest && line[head] === other[head]) head++;
+  let tail = 0;
+  while (tail < shortest - head && line[line.length - 1 - tail] === other[other.length - 1 - tail]) tail++;
+  if (head + tail < shortest * 0.3) return null;
+  return [head, line.length - tail];
+}
+
+/// What a person reads to see a change: the changed lines with a little around them, and
+/// the unchanged stretches between folded into a count.
+///   { added, removed, blocks: [ {skipped: n} | {rows: [{op, text, before, after, span}]} ] }
+export function changeView(before, after, context = 3) {
+  const rows = diffLines(before.split("\n"), after.split("\n"));
+
+  // A run of removed lines followed by as many added lines is the same lines, edited:
+  // mark what differs inside each pair.
+  for (let at = 0; at < rows.length; at++) {
+    if (rows[at].op !== "-") continue;
+    let removed = at;
+    while (removed < rows.length && rows[removed].op === "-") removed++;
+    let added = removed;
+    while (added < rows.length && rows[added].op === "+") added++;
+    if (removed - at === added - removed) {
+      for (let k = 0; k < removed - at; k++) {
+        rows[at + k].span = changedSpan(rows[at + k].text, rows[removed + k].text);
+        rows[removed + k].span = changedSpan(rows[removed + k].text, rows[at + k].text);
+      }
+    }
+    at = added - 1;
+  }
+
+  const keep = new Array(rows.length).fill(false);
+  rows.forEach((row, index) => {
+    if (row.op === " ") return;
+    for (let k = Math.max(0, index - context); k <= Math.min(rows.length - 1, index + context); k++) keep[k] = true;
+  });
+
+  const blocks = [];
+  let index = 0;
+  while (index < rows.length) {
+    let end = index;
+    while (end < rows.length && keep[end] === keep[index]) end++;
+    blocks.push(keep[index] ? { rows: rows.slice(index, end) } : { skipped: end - index });
+    index = end;
+  }
+  return {
+    added: rows.filter((r) => r.op === "+").length,
+    removed: rows.filter((r) => r.op === "-").length,
+    blocks: rows.some((r) => r.op !== " ") ? blocks : [],
+  };
 }
 
 /// Unified diff with @@ headers. "" when nothing changed.

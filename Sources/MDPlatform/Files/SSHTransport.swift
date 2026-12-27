@@ -21,31 +21,59 @@ final class SSHTransport: FileTransport {
     def st(p):
         s=os.stat(p)
         return [s.st_mtime,s.st_size]
+    def put(p,data):
+        p=os.path.realpath(p)
+        fd,t=tempfile.mkstemp(prefix=".mdw-",dir=os.path.dirname(p))
+        try:
+            with os.fdopen(fd,"wb") as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            try: mode=stat.S_IMODE(os.stat(p).st_mode)
+            except OSError:
+                u=os.umask(0)
+                os.umask(u)
+                mode=0o666&~u
+            os.chmod(t,mode)
+            os.replace(t,p)
+        except BaseException:
+            try: os.unlink(t)
+            except OSError: pass
+            raise
+        return st(p)
     try:
         o={}
         if op=="read":
             with open(r["path"],"rb") as f: d=f.read()
             o={"data":base64.b64encode(d).decode(),"stamp":st(r["path"])}
         elif op=="write":
-            p=os.path.realpath(r["path"])
-            fd,t=tempfile.mkstemp(prefix=".mdw-",dir=os.path.dirname(p))
+            o={"stamp":put(r["path"],base64.b64decode(r["data"]))}
+        elif op=="save":
+            p=r["path"]
+            m=base64.b64decode(r["data"])
             try:
-                with os.fdopen(fd,"wb") as f:
-                    f.write(base64.b64decode(r["data"]))
-                    f.flush()
-                    os.fsync(f.fileno())
-                try: mode=stat.S_IMODE(os.stat(p).st_mode)
-                except OSError:
-                    u=os.umask(0)
-                    os.umask(u)
-                    mode=0o666&~u
-                os.chmod(t,mode)
-                os.replace(t,p)
-            except BaseException:
-                try: os.unlink(t)
+                with open(p,"rb") as f: d=f.read()
+            except FileNotFoundError: d=None
+            b=r.get("base")
+            if d is None or d==m or (b is not None and d==base64.b64decode(b)):
+                o={"stamp":put(p,m)}
+            else:
+                o={"theirs":base64.b64encode(d).decode(),"stamp":st(p)}
+        elif op=="grep":
+            q=r["query"].lower()
+            hits=[]
+            for p in r["paths"]:
+                n=0
+                try:
+                    with open(p,encoding="utf-8",errors="replace") as f:
+                        for i,l in enumerate(f,1):
+                            if q in l.lower():
+                                hits.append([p,i,l.strip()[:400]])
+                                n+=1
+                                if n>=r["each"]: break
                 except OSError: pass
-                raise
-            o={"stamp":st(p)}
+                if len(hits)>=r["limit"]: break
+            o={"hits":hits}
         elif op=="stamps":
             m={}
             for p in r["paths"]:
@@ -135,6 +163,32 @@ final class SSHTransport: FileTransport {
         let data = try TextCodec.encode(text, encoding: encoding)
         let reply = try call(["op": "write", "path": path, "data": data.base64EncodedString()])
         return Self.stamp(reply["stamp"])?.modified
+    }
+
+    /// The check and the write in one trip. The machine compares bytes; when it refuses,
+    /// the texts are compared here too, so a file whose bytes differ only in how the same
+    /// text is encoded is still written.
+    func write(_ text: String, encoding: UInt, to path: String, ifStill base: String?) throws -> WriteOutcome {
+        var request: [String: Any] = ["op": "save", "path": path,
+                                      "data": try TextCodec.encode(text, encoding: encoding).base64EncodedString()]
+        if let base { request["base"] = try TextCodec.encode(base, encoding: encoding).base64EncodedString() }
+        let reply = try call(request)
+        let modified = Self.stamp(reply["stamp"])?.modified
+        guard let b64 = reply["theirs"] as? String, let data = Data(base64Encoded: b64) else { return .wrote(modified) }
+        let (theirs, theirEncoding) = try TextCodec.decode(data)
+        if Conflict.mayWrite(base: base, disk: theirs, mine: text) {
+            return .wrote(try write(text, encoding: encoding, to: path))
+        }
+        return .refused(FileContents(text: theirs, modified: modified, encoding: theirEncoding))
+    }
+
+    func search(_ query: String, in paths: [String], limit: Int) throws -> [(path: String, line: Int, text: String)] {
+        let reply = try call(["op": "grep", "query": query, "paths": paths, "limit": limit, "each": ContentSearch.perFile])
+        return ((reply["hits"] as? [[Any]]) ?? []).compactMap { hit in
+            guard hit.count == 3, let path = hit[0] as? String, let line = (hit[1] as? NSNumber)?.intValue,
+                  let text = hit[2] as? String else { return nil }
+            return (path, line, ContentSearch.shown(text, around: query.lowercased()))
+        }
     }
 
     func stamps(of paths: [String]) throws -> [String: FileStamp] {

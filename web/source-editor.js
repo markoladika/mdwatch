@@ -121,6 +121,11 @@ export function create(parent, { value = "", fontSize = 13, onChange } = {}) {
       view.dispatch({ selection: { anchor: line.from }, effects: EditorView.scrollIntoView(line.from, { y: "center" }) });
       view.focus();
     },
+    /// Selects a stretch of the text and scrolls it into view, leaving the focus where
+    /// it is (the find bar is typing).
+    select(from, to) {
+      view.dispatch({ selection: { anchor: from, head: to }, effects: EditorView.scrollIntoView(from, { y: "center" }) });
+    },
     /// REQ-1506 — zoom applies to source as well as preview.
     setFontSize(px) { view.dispatch({ effects: themeSlot.reconfigure(theme(px)) }); },
     /// Re-read CSS variables after a theme change (DM10).
@@ -132,7 +137,10 @@ export function create(parent, { value = "", fontSize = 13, onChange } = {}) {
 }
 
 // REQ-1612 — re-exported so the page gets one bundle, one global.
-export { changeBlock, changeSummary, changedLineList } from './diff.js';
+export { changeBlock, changeSummary, changedLineList, changeView } from './diff.js';
+export { createFind, findAll } from './find.js';
+export { createChanges } from './changes.js';
+export { installLinks, linkAt, headingLine, slug } from './links.js';
 export { locateInMarkdown } from './locate.js';
 export { DocState } from './doc-state.js';
 export { mergeEdits } from './patch-save.js';

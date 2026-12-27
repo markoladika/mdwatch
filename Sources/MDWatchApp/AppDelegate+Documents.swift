@@ -18,6 +18,8 @@ extension AppDelegate {
         case nameOffer(URL, String)
         /// Nothing was found for this text.
         case notFound(String)
+        /// The file differs from the last version seen here; "Show Changes" is offered.
+        case changed
     }
 
     func show(_ banner: Banner?, as strip: Strip) {
@@ -30,6 +32,7 @@ extension AppDelegate {
     func handle(_ event: DocumentEvent) {
         switch event {
         case .loading(let url):
+            versions = []
             // Only say "opening" when it is slow enough to wonder about.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
                 guard let self, self.document.currentURL == url, self.document.synced == nil,
@@ -38,9 +41,15 @@ extension AppDelegate {
             }
 
         case .load(let markdown):
+            let quiet = noticeAfterLoad != nil
             show(noticeAfterLoad, as: .none)
             noticeAfterLoad = nil
             editor.load(markdown)
+            remember(markdown, origin: .opened, quiet: quiet)
+            if let anchor = pendingAnchor {
+                pendingAnchor = nil
+                bridge.revealAnchor(anchor)
+            }
             EventLog.emit("open.done", ["path": document.currentURL?.path ?? "", "bytes": markdown.utf8.count])
             if let line = pendingLine {
                 pendingLine = nil
@@ -60,6 +69,7 @@ extension AppDelegate {
         case .reloadedFromDisk(let markdown):
             editor.load(markdown)                            // REQ-204 — nothing unsaved, disk wins
             show(Banner(.info, "Reloaded — the file changed on disk.", hideAfterMs: 3000), as: .none)
+            remember(markdown, origin: .disk)
             EventLog.emit("doc.reloaded", ["path": document.currentURL?.path ?? ""])
 
         case .conflict(let conflict):
@@ -94,6 +104,7 @@ extension AppDelegate {
             EventLog.emit("save.done", ["path": document.currentURL?.path ?? ""])
             toolbar.reflectSaveStatus(.saved)
             editor.saveCommitted()
+            if let text = document.synced?.text { remember(text, origin: .you) }
             if strip == .saveFailed { show(nil, as: .none) }
             offerNameForUntitled()
 
@@ -126,6 +137,8 @@ extension AppDelegate {
             refreshHome()
         case ("dismiss", _):
             show(nil, as: .none)
+        case ("showChanges", .changed):
+            showChangesAction()
         case ("takeTheirs", .conflict):
             document.takeTheirs()
         case ("machines", .notFound(let text)):
@@ -186,6 +199,8 @@ extension AppDelegate {
 
     /// The one place a document is switched. Selecting a sidebar row lands here too.
     func selectDocument(_ url: URL?) {
+        let moved = historyMove       // consumed here, whatever happens next
+        historyMove = nil
         // REQ-130 — opening what is already open is a no-op.
         if let url, url == document.currentURL { return }
         if url == nil, document.currentURL == nil { return }
@@ -202,6 +217,7 @@ extension AppDelegate {
                 self.sidebar.showPreview(nil)
             }
             if let url {
+                if let moved { self.history = moved } else { self.history.visit(url) }
                 self.status.clearRefreshed(url)      // opening it IS the acknowledgement (REQ-1513)
                 self.recents.record(url)             // REQ-118
                 self.noteRecentDocument(url)
