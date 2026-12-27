@@ -85,6 +85,7 @@ public final class LibraryMonitor {
         for (key, urls) in groups where key.hasPrefix("ssh:") {
             let paths = urls.compactMap { fs.remotePath(for: $0) }
             let watcher = remotes[key] ?? RemoteWatcher(host: String(key.dropFirst(4)),
+                                                         options: fs.sshOptions(for: String(key.dropFirst(4))),
                                                          controlDirectory: fs.controlDirectory) { [weak self] in
                 self?.changed(in: key)
             }

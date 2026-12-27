@@ -16,6 +16,8 @@ extension AppDelegate {
         case saveFailed
         /// "Name this file …?" for a still-untitled file that now has a heading.
         case nameOffer(URL, String)
+        /// Nothing was found for this text.
+        case notFound(String)
     }
 
     func show(_ banner: Banner?, as strip: Strip) {
@@ -126,6 +128,9 @@ extension AppDelegate {
             show(nil, as: .none)
         case ("takeTheirs", .conflict):
             document.takeTheirs()
+        case ("machines", .notFound(let text)):
+            show(nil, as: .none)
+            machinesPanel.present(over: window, lookingFor: PathInput.parse(text)?.path ?? text)
         case ("rename", .nameOffer(let url, let name)):
             show(nil, as: .none)
             renameOpenDocument(url, to: name)

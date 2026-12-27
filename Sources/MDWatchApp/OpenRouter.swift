@@ -30,13 +30,14 @@ final class OpenRouter {
     }
 
     /// Opens whatever `text` means. `source` says which door it came through, for the log.
-    func open(text: String, from source: String) {
-        EventLog.emit("open.route", ["source": source, "text": String(text.prefix(300))])
+    /// `machine`: look on that saved machine only — the user's answer to "which one?".
+    func open(text: String, from source: String, on machine: Location? = nil) {
+        EventLog.emit("open.route", ["source": source, "text": String(text.prefix(300)), "on": machine?.name ?? ""])
         var finished = false
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
             if !finished { self?.looking?(true, text) }
         }
-        resolve(text) { [weak self] outcome in
+        resolve(text, on: machine) { [weak self] outcome in
             guard let self else { return }
             finished = true
             self.looking?(false, text)
@@ -53,6 +54,35 @@ final class OpenRouter {
                 self.choose?(text, outcome)
             }
         }
+    }
+
+    // MARK: - Machines
+
+    /// Tries to reach a machine over ssh and, when it answers, saves it. The completion
+    /// gets the saved machine, or nil and the reason in words.
+    func connect(to target: SSHTarget, completion: @escaping (Location?, String) -> Void) {
+        if let known = locations.all.first(where: { $0.answers(to: target.destination) && $0.sshHost != nil }) {
+            completion(known, "")
+            return
+        }
+        fs.run(deadline: 12, { [fs] in fs.sshAccess(to: target) }) { [weak self] result in
+            guard let self else { return }
+            guard case .success(let access?) = result else {
+                completion(nil, "No ssh access to \u{201C}\(target.name)\u{201D}. It works here once `ssh \(target.destination)` connects from Terminal without asking for a password.")
+                return
+            }
+            let machine = Location.machine(named: target.name, sshHost: access.sshHost, options: target.options, home: access.home)
+            self.locations.replaceAll(self.locations.all + [machine])
+            EventLog.emit("locations.added", ["name": machine.name, "ssh": access.sshHost])
+            completion(machine, "")
+        }
+    }
+
+    /// Every saved machine that can be asked over ssh.
+    var machines: [Location] { locations.all.filter { $0.sshHost != nil } }
+
+    func forget(_ machine: Location) {
+        locations.replaceAll(locations.all.filter { $0.id != machine.id })
     }
 
     /// Everything the resolver may look in, as of now.
@@ -74,25 +104,21 @@ final class OpenRouter {
     }
 
     /// Finds what `text` could mean, off the main thread. Nil when it is not a path at all.
-    func resolve(_ text: String, completion: @escaping (ResolveOutcome?) -> Void) {
-        guard let query = PathInput.parse(text) else { completion(nil); return }
+    func resolve(_ text: String, on machine: Location? = nil, completion: @escaping (ResolveOutcome?) -> Void) {
+        guard var query = PathInput.parse(text) else { completion(nil); return }
 
         // The text names a machine nothing here knows yet. If this Mac has ssh access to
-        // it, that is all that is needed: it becomes a location, and the search goes on.
+        // it, that is all that is needed: it is saved, and the search goes on.
         if let host = query.host, !locations.all.contains(where: { $0.answers(to: host) }) {
-            fs.run(deadline: 12, { [fs] in fs.sshAccess(to: host) }) { [weak self] result in
-                guard let self else { return }
-                guard case .success(let access?) = result else {
-                    completion(ResolveOutcome(tried: ["No ssh access to \u{201C}\(host)\u{201D}. It opens once `ssh \(host)` works from Terminal without asking for a password."]))
-                    return
-                }
-                self.locations.replaceAll(self.locations.all + [.machine(named: host, sshHost: access.sshHost, home: access.home)])
-                EventLog.emit("locations.added", ["name": host, "ssh": access.sshHost])
-                self.resolve(text, completion: completion)
+            guard let target = SSHTarget.parse(host) else { completion(ResolveOutcome()); return }
+            connect(to: target) { [weak self] location, why in
+                guard let self, location != nil else { completion(ResolveOutcome(tried: [why])); return }
+                self.resolve(text, on: machine, completion: completion)
             }
             return
         }
 
+        if let machine { query.host = machine.name }      // the user said which machine
         let context = self.context
         let probe = ResolveProbeAdapter(fileSystem: fs)
         // Longer than a plain read: a search of another machine is allowed three seconds

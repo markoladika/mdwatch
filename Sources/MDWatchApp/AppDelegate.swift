@@ -64,6 +64,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         return p
     }()
+    lazy var machinesPanel: MachinesPanel = {
+        let p = MachinesPanel()
+        p.connect = { [weak self] target, done in self?.router.connect(to: target, completion: done) }
+        p.machines = { [weak self] in self?.router.machines ?? [] }
+        p.forget = { [weak self] in self?.router.forget($0) }
+        p.lookFor = { [weak self] text, machine in self?.router.open(text: text, from: "machines", on: machine) }
+        return p
+    }()
     var composeSheet: ComposeSheetController?
 
     var window: NSWindow!
@@ -160,6 +168,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                               openClipboard: #selector(openFromClipboard),
                                               findMoved: #selector(findMovedFiles),
                                               removeMissing: #selector(removeMissingFiles),
+                                              machines: #selector(showMachines),
                                               target: self))
         appearanceObserver = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
             guard let self, self.settings.theme == .system else { return }

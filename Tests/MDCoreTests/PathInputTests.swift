@@ -21,6 +21,7 @@ final class PathInputTests: XCTestCase {
             ("file:///Users/marko/dev/A%20B.md",                 q("/Users/marko/dev/A B.md")),
             ("file://s20/home/marko/dev/A.md",                   q("/home/marko/dev/A.md", host: "s20")),
             ("s20:/home/marko/dev/hub/A.md",                     q("/home/marko/dev/hub/A.md", host: "s20")),
+            ("marko@10.0.0.5:/srv/notes/A.md",                   q("/srv/notes/A.md", host: "marko@10.0.0.5")),
             ("s20-raw:~/dev/hub/A.md",                           q("~/dev/hub/A.md", host: "s20-raw")),
             ("ssh://marko@s20/home/marko/dev/A.md",              q("/home/marko/dev/A.md", host: "s20")),
             ("docs/PLAN.md:42",                                  q("docs/PLAN.md", line: 42)),

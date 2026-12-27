@@ -46,6 +46,12 @@ extension AppDelegate {
             if let path = query["path"] { handleHome("open", path) } else { goHome() }
         case "clipboard":
             openFromClipboard()
+        case "machines":
+            // The panel, then what the user would paste into its box.
+            if strip == .none { showMachines() }
+            if let text = query["paste"] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in self?.machinesPanel.paste(text) }
+            }
         case "drop":
             // What the web view reports when files are dropped on it.
             bridge.onFilesDropped?((query["paths"] ?? "").split(separator: "\n").map { URL.file(String($0)) })

@@ -108,10 +108,13 @@ final class SSHTransport: FileTransport {
     """#
 
     let host: String
+    /// `-p 2222`, `-i key` — as the user gave them (SSHTarget).
+    let options: [String]
     private let controlPath: String
 
-    init(host: String, controlDirectory: URL) {
+    init(host: String, options: [String] = [], controlDirectory: URL) {
         self.host = host
+        self.options = options
         try? FileManager.default.createDirectory(at: controlDirectory, withIntermediateDirectories: true)
         // %C is ssh's own hash of the connection, so the socket path stays short.
         self.controlPath = controlDirectory.appendingPathComponent("cm-%C").path
@@ -218,7 +221,8 @@ final class SSHTransport: FileTransport {
             "-o", "ControlMaster=auto",
             "-o", "ControlPath=\(controlPath)",
             "-o", "ControlPersist=300",
-            host,
+        ] + options + [
+            "--", host,
             (lowPriority ? "nice -n 19 " : "") + "python3 -c '\(Self.helper)'",
         ]
         let input = Pipe(), output = Pipe(), errors = Pipe()

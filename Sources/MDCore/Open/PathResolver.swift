@@ -98,12 +98,15 @@ public enum PathResolver {
             }
         }
 
-        // 3 · A path as another machine names it.
+        // 3 · A path as another machine names it. Every machine that has it is offered:
+        // the same path on two machines is two files, and which one is meant is the
+        // user's to say.
         if query.isAbsolute {
             for location in named {
                 guard let local = location.localPath(forRemote: query.path) else { continue }
-                if exact(URL.file(local), via: location.name) { return outcome }
+                _ = exact(URL.file(local), via: location.name)
             }
+            if !outcome.matches.isEmpty { return outcome }
         }
 
         // 4 · The path, or its tail, directly under a known folder. Longest tail first.

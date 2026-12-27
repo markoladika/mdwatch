@@ -207,11 +207,19 @@ Only Markdown is ever opened this way. A link to anything else finds nothing.
 From a terminal, `mdw <any of the above>` does the same (`install.sh` links it into
 `~/.local/bin`). `mdw --new [folder]` makes a new file; `mdw --link <path>` prints the link.
 
-**Other machines.** When a network drive is in use, MDWatch works out the machine behind it:
-its mount address, an ssh host from `~/.ssh/config` that reaches it, and the folder the share
-is on that machine. From then on a path written on that machine opens here, and — when an ssh
-host was found — its files are read, written and watched over ssh rather than through the
-mount. **Settings → Other machines → Edit…** shows and corrects this.
+**Other machines.** A file on any machine you can reach with ssh opens like a local one —
+no mounted drive needed. When a pasted path is not found on this Mac, the message offers
+**Look on Another Machine…**: paste whatever you use to connect (`ssh you@server`, with
+`-p` or `-i` if you use them) and MDWatch tests it, saves the machine and opens the file.
+From then on every pasted path is also looked for on your saved machines; if two have it,
+you choose. `you@server:/path/file.md` pasted anywhere does both at once. **File → Other
+Machines…** lists and removes them. Only how to connect is saved, never a password or a key,
+and the machine must accept your login without asking.
+
+**Nothing is polled.** A change to a file on this Mac is reported by macOS; a change on
+another machine by that machine, over one ssh connection held while MDWatch is open
+(Linux with `python3`; nothing is installed there). Anything else is looked at when MDWatch
+comes to the front.
 
 **For an agent.** To hand the user a file, print either of:
 

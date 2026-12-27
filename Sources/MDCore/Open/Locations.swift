@@ -27,6 +27,8 @@ public struct Location: Codable, Equatable, Identifiable {
     public var sshHost: String?
     /// Other names the machine goes by in a pasted path: `s20:/home/…`.
     public var aliases: [String]
+    /// What else ssh needs to reach it: `-p 2222`, `-i ~/.ssh/key`. Never a password.
+    public var sshOptions: [String]?
     /// The user's home folder on that machine — what `~` means there. Asked once.
     public var home: String?
 
@@ -46,9 +48,11 @@ public struct Location: Codable, Equatable, Identifiable {
     public static let sshPrefix = "/ssh/"
 
     /// A machine reached over ssh alone: all of it, under `/ssh/<host>`.
-    public static func machine(named name: String, sshHost: String, home: String?) -> Location {
-        Location(name: name, localRoot: sshPrefix + sshHost, remoteRoot: "/", sshHost: sshHost,
-                 aliases: name == sshHost ? [] : [name], home: home)
+    public static func machine(named name: String, sshHost: String, options: [String] = [], home: String?) -> Location {
+        var location = Location(name: name, localRoot: sshPrefix + sshHost, remoteRoot: "/", sshHost: sshHost,
+                                aliases: name == sshHost ? [] : [name], home: home)
+        location.sshOptions = options.isEmpty ? nil : options
+        return location
     }
 
     /// True when the location is a whole machine rather than one folder of it.
@@ -73,8 +77,10 @@ public struct Location: Codable, Equatable, Identifiable {
 
     /// True when `host` names this machine.
     public func answers(to host: String) -> Bool {
-        let h = host.lowercased()
-        return ([name, sshHost].compactMap { $0 } + aliases).contains { $0.lowercased() == h }
+        // `marko@server` and `server` are the same machine.
+        let bare = { (s: String) in (s.split(separator: "@").last.map(String.init) ?? s).lowercased() }
+        let h = bare(host)
+        return ([name, sshHost].compactMap { $0 } + aliases).contains { bare($0) == h }
     }
 
     static func isUnder(_ path: String, _ root: String) -> Bool {

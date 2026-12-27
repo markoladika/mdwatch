@@ -205,3 +205,39 @@ def T4_11():
             return "opened, saved, change pushed; unknown machine explained"
     finally:
         server.close()
+
+
+def T4_12():
+    """Not found: paste how you connect; the machine is saved, the file opens from it, and later pastes find files there by themselves"""
+    server = _need_server()
+    try:
+        server.write("first.md", "# First\n")
+        server.write("second.md", "# Second\n")
+        first, second = f"{server.remote}/first.md", f"{server.remote}/second.md"
+        with App() as app:                                           # no machines saved
+            app.wait("launch.ready", timeout=5)
+            app.send("automation/open", path=first)                  # a path as the server names it, no machine named
+            app.wait("open.notfound", timeout=8)
+            app.until("the button is offered", lambda s: s["banner"].startswith("error: No file found"), 3)
+
+            app.send("automation/strip", action="machines")          # "Look on Another Machine…"
+            time.sleep(0.5)
+            app.send("automation/machines", paste="ssh marko@100.64.0.20")    # what the user has at hand
+            app.wait("locations.added", timeout=15)
+            app.wait("open.done", lambda e: e["path"].endswith("/first.md") and e["path"].startswith("/ssh/"), 12)
+
+            # from now on nothing has to be said: the saved machine is looked on by itself
+            app.send("automation/home")
+            time.sleep(0.4)
+            app.send("automation/open", path=second)
+            done = app.wait("open.done", lambda e: e["path"].endswith("/second.md"), 12)
+            machines = [l for l in app.library()["locations"] if l["sshHost"]]
+            check(len(machines) == 1 and machines[0]["name"] == "100.64.0.20", f"saved machines: {machines}")
+            suite = app.suite
+            app.keep = True
+        with App(suite=suite) as again:                              # and it is still saved after a relaunch
+            again.wait("launch.ready", timeout=5)
+            again.open(first, lands=done["path"].replace("second.md", "first.md"), timeout=12)
+            return "saved, opened, searched by itself, kept across a relaunch"
+    finally:
+        server.close()

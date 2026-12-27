@@ -51,7 +51,7 @@ public final class FileSystemAdapter: FileSystemPort {
               (unreachableUntil[host] ?? .distantPast) < Date() else {
             return Route(transport: local, path: path, host: nil)
         }
-        let transport = remotes[host] ?? SSHTransport(host: host, controlDirectory: controlDirectory)
+        let transport = remotes[host] ?? SSHTransport(host: host, options: owner.sshOptions ?? [], controlDirectory: controlDirectory)
         remotes[host] = transport
         return Route(transport: transport, path: remote, host: host)
     }
@@ -75,6 +75,12 @@ public final class FileSystemAdapter: FileSystemPort {
         unreachableUntil[host] = Date().addingTimeInterval(Self.retryUnreachableAfter)
         lock.unlock()
         EventLog.emit("transport.fallback", ["host": host, "detail": detail])
+    }
+
+    /// The extra ssh arguments saved for a host.
+    func sshOptions(for host: String) -> [String] {
+        lock.lock(); defer { lock.unlock() }
+        return locations.first { $0.sshHost == host }?.sshOptions ?? []
     }
 
     /// The path as its machine names it, when it is reached over ssh.
@@ -263,14 +269,17 @@ public final class FileSystemAdapter: FileSystemPort {
     ///
     /// `host` is tried as written, and so are the other names `~/.ssh/config` gives the
     /// same machine — one of them is often tied to a login shell and cannot run commands.
-    public func sshAccess(to host: String) -> (sshHost: String, home: String)? {
+    public func sshAccess(to target: SSHTarget) -> (sshHost: String, home: String)? {
         dispatchPrecondition(condition: .notOnQueue(.main))
+        let host = target.destination
         let known = LocationSeeder.sshHosts()
         let address = known.first { $0.names.contains(host) }?.hostName
         let siblings = known.filter { address != nil && $0.hostName == address && !$0.hasRemoteCommand }.flatMap(\.names)
         var tried = Set<String>()
         for candidate in siblings + [host] where tried.insert(candidate).inserted {
-            if let home = try? transport(to: candidate).home(), !home.isEmpty { return (candidate, home) }
+            // A one-off transport: nothing is remembered about a machine until it answers.
+            let probe = SSHTransport(host: candidate, options: target.options, controlDirectory: controlDirectory)
+            if let home = try? probe.home(), !home.isEmpty { return (candidate, home) }
         }
         return nil
     }

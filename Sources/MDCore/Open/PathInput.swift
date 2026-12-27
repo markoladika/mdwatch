@@ -81,7 +81,7 @@ public enum PathInput {
         s = unwrapped(s)          // quotes that sat inside the line suffix: "a b.md":42
         // `host:/abs` or `host:~/x`. A bare `name:rest` is not a host — only a slash or tilde says so.
         if query.host == nil,
-           let match = s.range(of: #"^[A-Za-z0-9][A-Za-z0-9._-]*:(?=[/~])"#, options: .regularExpression) {
+           let match = s.range(of: #"^([A-Za-z0-9._-]+@)?[A-Za-z0-9][A-Za-z0-9._-]*:(?=[/~])"#, options: .regularExpression) {
             query.host = String(s[match].dropLast())
             s = String(s[match.upperBound...])
         }

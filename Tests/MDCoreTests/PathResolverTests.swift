@@ -145,6 +145,19 @@ final class PathResolverTests: XCTestCase {
         XCTAssertTrue(resolve("mdwatch://open?path=/Users/marko/dev/mdwatch/build.sh").matches.isEmpty)
     }
 
+    /// The same path on two saved machines: both are offered, with the machine's name.
+    func testAPathThatExistsOnTwoMachinesOffersBoth() {
+        let box = Location.machine(named: "box", sshHost: "box", home: "/home/me")
+        context.locations = [s20, box]
+        world.local.insert("/ssh/box/home/marko/dev/hub/platform/plans/APP.md")
+        let outcome = resolve("/home/marko/dev/hub/platform/plans/APP.md")
+        XCTAssertEqual(outcome.matches.map(\.via).sorted(), ["box", "s20"])
+        XCTAssertNil(outcome.certain)
+        // naming the machine settles it
+        XCTAssertEqual(resolve("box:/home/marko/dev/hub/platform/plans/APP.md").certain?.url.path,
+                       "/ssh/box/home/marko/dev/hub/platform/plans/APP.md")
+    }
+
     func testAnExactHitDoesNotGoOnToSearch() {
         _ = resolve("/Users/marko/dev/mdwatch/PLAN.md")
         XCTAssertEqual(world.asked, ["/Users/marko/dev/mdwatch/PLAN.md"])

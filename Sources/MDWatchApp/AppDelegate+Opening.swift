@@ -53,8 +53,12 @@ extension AppDelegate {
         let asked = text.count > 80 ? text.prefix(80) + "…" : Substring(text)
         let looked = tried.isEmpty ? "" : " Looked in: " + tried.prefix(5).joined(separator: " · ")
         show(Banner(.error, "No file found for \u{201C}\(asked)\u{201D}." + looked,
-                    actions: [.init("dismiss", "OK")]), as: .none)
+                    actions: [.init("dismiss", "OK"), .init("machines", "Look on Another Machine…", primary: true)]),
+             as: .notFound(text))
     }
+
+    /// File > Other Machines…
+    @objc func showMachines() { machinesPanel.present(over: window) }
 
     // MARK: - Placing and showing
 

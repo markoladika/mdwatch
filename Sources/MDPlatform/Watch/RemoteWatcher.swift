@@ -73,8 +73,11 @@ final class RemoteWatcher {
     private let lock = NSLock()
     private(set) var isPushing = false
 
-    init(host: String, controlDirectory: URL, onChange: @escaping () -> Void) {
+    private let options: [String]
+
+    init(host: String, options: [String] = [], controlDirectory: URL, onChange: @escaping () -> Void) {
         self.host = host
+        self.options = options
         self.controlPath = controlDirectory.appendingPathComponent("cm-%C").path
         self.onChange = onChange
     }
@@ -107,8 +110,8 @@ final class RemoteWatcher {
         process.executableURL = URL(fileURLWithPath: "/usr/bin/ssh", isDirectory: false)
         process.arguments = ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=6",
                              "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3",
-                             "-o", "ControlMaster=auto", "-o", "ControlPath=\(controlPath)", "-o", "ControlPersist=300",
-                             host, "python3 -u -c '\(Self.program)'"]
+                             "-o", "ControlMaster=auto", "-o", "ControlPath=\(controlPath)", "-o", "ControlPersist=300"]
+                            + options + ["--", host, "python3 -u -c '\(Self.program)'"]
         let stdin = Pipe(), stdout = Pipe()
         process.standardInput = stdin
         process.standardOutput = stdout

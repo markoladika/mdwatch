@@ -21,6 +21,7 @@ public enum MainMenu {
         public let openClipboard: Selector
         public let findMoved: Selector
         public let removeMissing: Selector
+        public let machines: Selector
         public let target: AnyObject
 
         public init(addFiles: Selector, save: Selector, newContainer: Selector,
@@ -32,6 +33,7 @@ public enum MainMenu {
                     openClipboard: Selector,
                     findMoved: Selector,
                     removeMissing: Selector,
+                    machines: Selector,
                     target: AnyObject) {
             self.sendToAgent = sendToAgent
             self.zoomIn = zoomIn
@@ -48,6 +50,7 @@ public enum MainMenu {
             self.openClipboard = openClipboard
             self.findMoved = findMoved
             self.removeMissing = removeMissing
+            self.machines = machines
             self.target = target
         }
     }
@@ -108,6 +111,9 @@ public enum MainMenu {
         let drop = NSMenuItem(title: "Remove Missing Files…", action: actions.removeMissing, keyEquivalent: "")
         drop.target = actions.target
         file.addItem(drop)
+        let machines = NSMenuItem(title: "Other Machines…", action: actions.machines, keyEquivalent: "")
+        machines.target = actions.target
+        file.addItem(machines)
         fileItem.submenu = file
 
         let editItem = NSMenuItem()
