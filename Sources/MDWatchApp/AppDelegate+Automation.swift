@@ -86,9 +86,11 @@ extension AppDelegate {
             }
             bridge.automation("automationReport", id)
         case "monitor":
-            monitor.diagnostics { timers, groups in
-                EventLog.emit("automation.monitor", ["id": id, "timers": timers, "groups": groups])
+            monitor.diagnostics { timers, groups, push in
+                EventLog.emit("automation.monitor", ["id": id, "timers": timers, "groups": groups, "push": push])
             }
+        case "refresh":
+            monitor.refresh()
         default:
             EventLog.emit("automation.refused", ["action": action])
         }

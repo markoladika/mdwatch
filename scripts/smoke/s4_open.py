@@ -174,3 +174,34 @@ def T4_4():
             return f"slowest answer while looking {worst*1000:.0f} ms"
     finally:
         ws.close()
+
+
+def T4_11():
+    """A machine with nothing mounted and nothing configured: `host:/path` opens over ssh, saves there, and its changes arrive"""
+    server = _need_server()
+    try:
+        server.write("direct.md", "# Direct\n\nOn the server.\n")
+        remote = f"{server.remote}/direct.md"
+        local = "/ssh/s20-raw" + remote
+        with App() as app:                                   # no locations at all
+            app.wait("launch.ready", timeout=5)
+            app.open(f"s20:{remote}", lands=local, timeout=15)   # `s20` cannot run commands; its sibling in ssh config can
+            added = [e for e in app.events if e["e"] == "locations.added"]
+            check(added and added[0]["ssh"] == "s20-raw", f"location added: {added}")
+            check("On the server." in app.state()["markdown"], "the text did not arrive")
+
+            app.type(" EDITED-HERE")
+            check(app.save(timeout=15) == "saved", "save failed")
+            check("EDITED-HERE" in server.read("direct.md"), "the save did not reach the server")
+
+            time.sleep(1.0)
+            server.replace("direct.md", "# Direct\n\nCHANGED BY AN AGENT.\n")
+            app.wait("doc.reloaded", lambda e: e["path"] == local, timeout=8)
+            check("CHANGED BY AN AGENT" in app.state()["markdown"], "the change did not arrive")
+
+            app.send("automation/open", path="no-such-machine-zz:/tmp/a.md")
+            missing = app.wait("open.notfound", timeout=15)
+            check(any("No ssh access" in t for t in missing["tried"]), f"tried: {missing['tried']}")
+            return "opened, saved, change pushed; unknown machine explained"
+    finally:
+        server.close()

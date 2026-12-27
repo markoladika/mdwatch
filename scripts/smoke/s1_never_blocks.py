@@ -64,12 +64,12 @@ def T1_4():
 
 
 def T1_6():
-    """One timer for every watched file, one queue per way of reaching them"""
-    with App(containers=real_library_layout(), locations=[S20]) as app:
+    """Nothing is polled: this Mac's files and s20's files are both reported by change notices"""
+    with App(containers=real_library_layout() + [{"name": "s20", "paths": ["/Volumes/dev/CLAUDE.md"]}], locations=[S20]) as app:
         app.wait("launch.ready", timeout=10)
-        app.drain(3)
+        app.wait("watch.remote", lambda e: e.get("push") is True, timeout=15)
         app.send("automation/monitor", id="m")
         m = app.wait("automation.monitor", timeout=3)
-        check(m["timers"] == 1, f"{m['timers']} timers")
-        check(len(m["groups"]) <= 4, f"groups: {m['groups']}")
-        return f"1 timer, groups {m['groups']}"
+        check(m["timers"] == 0, f"{m['timers']} timers")
+        check("local" in m["push"] and "ssh:s20-raw" in m["push"], f"told about changes by: {m['push']} of {m['groups']}")
+        return f"0 timers; change notices from {m['push']}"

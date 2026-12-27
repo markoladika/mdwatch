@@ -7,7 +7,7 @@ import MDCore
 public final class FileSystemAdapter: FileSystemPort {
 
     private let local = LocalTransport()
-    private let controlDirectory: URL
+    let controlDirectory: URL
     private let lock = NSLock()
     private var locations: [Location] = []
     private var remotes: [String: SSHTransport] = [:]
@@ -75,6 +75,12 @@ public final class FileSystemAdapter: FileSystemPort {
         unreachableUntil[host] = Date().addingTimeInterval(Self.retryUnreachableAfter)
         lock.unlock()
         EventLog.emit("transport.fallback", ["host": host, "detail": detail])
+    }
+
+    /// The path as its machine names it, when it is reached over ssh.
+    func remotePath(for url: URL) -> String? {
+        let r = route(url.path)
+        return r.host == nil ? nil : r.path
     }
 
     /// Which pass a file belongs to when many are checked together. Files reached the
@@ -210,7 +216,9 @@ public final class FileSystemAdapter: FileSystemPort {
             if let fresh { return fresh }         // fetched while this call waited
         }
         let started = Date()
-        guard let host = location.sshHost, let root = location.remoteRoot,
+        // A whole machine is searched from the user's home folder there, not from `/`.
+        guard let host = location.sshHost,
+              let root = location.isWholeMachine ? location.home : location.remoteRoot,
               let ssh = route(location.localRoot).transport as? SSHTransport, ssh.host == host,
               let paths = try? ssh.index(under: root, extensions: FileTypes.markdown, inBackground: inBackground)
         else { return [] }
@@ -248,6 +256,23 @@ public final class FileSystemAdapter: FileSystemPort {
         lock.unlock()
         guard !already else { return }
         work.async { self.fetchIndex(of: location, inBackground: true) }
+    }
+
+    /// Whether this Mac can run commands on `host` over ssh without being asked anything,
+    /// and if so as which ssh host and with which home folder.
+    ///
+    /// `host` is tried as written, and so are the other names `~/.ssh/config` gives the
+    /// same machine — one of them is often tied to a login shell and cannot run commands.
+    public func sshAccess(to host: String) -> (sshHost: String, home: String)? {
+        dispatchPrecondition(condition: .notOnQueue(.main))
+        let known = LocationSeeder.sshHosts()
+        let address = known.first { $0.names.contains(host) }?.hostName
+        let siblings = known.filter { address != nil && $0.hostName == address && !$0.hasRemoteCommand }.flatMap(\.names)
+        var tried = Set<String>()
+        for candidate in siblings + [host] where tried.insert(candidate).inserted {
+            if let home = try? transport(to: candidate).home(), !home.isEmpty { return (candidate, home) }
+        }
+        return nil
     }
 
     /// A transport to `host`, for asking the machine about itself.

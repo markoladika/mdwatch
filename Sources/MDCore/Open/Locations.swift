@@ -5,6 +5,12 @@ import Foundation
 //   on s20:            /home/marko/dev/hub/APP.md      (remoteRoot + rest)
 //   on this Mac:       /Volumes/dev/hub/APP.md         (localRoot + rest)
 //
+// A machine can also be reached with no folder of it mounted here at all. Then it has a
+// made-up place on this Mac, `/ssh/<host>`, standing for the machine's whole file tree:
+//
+//   on the machine:    /srv/notes/a.md
+//   on this Mac:       /ssh/<host>/srv/notes/a.md      (read and written over ssh)
+//
 // It is data, not code: stored in preferences, edited in Settings. Everything that needs
 // to translate a path, mount a share or reach the machine reads it from here.
 
@@ -21,9 +27,11 @@ public struct Location: Codable, Equatable, Identifiable {
     public var sshHost: String?
     /// Other names the machine goes by in a pasted path: `s20:/home/…`.
     public var aliases: [String]
+    /// The user's home folder on that machine — what `~` means there. Asked once.
+    public var home: String?
 
     public init(id: UUID = UUID(), name: String, localRoot: String, remoteRoot: String? = nil,
-                mountURL: String? = nil, sshHost: String? = nil, aliases: [String] = []) {
+                mountURL: String? = nil, sshHost: String? = nil, aliases: [String] = [], home: String? = nil) {
         self.id = id
         self.name = name
         self.localRoot = Self.trimmed(localRoot)
@@ -31,19 +39,35 @@ public struct Location: Codable, Equatable, Identifiable {
         self.mountURL = mountURL
         self.sshHost = sshHost
         self.aliases = aliases
+        self.home = home
     }
+
+    /// Where machines with nothing mounted appear on this Mac.
+    public static let sshPrefix = "/ssh/"
+
+    /// A machine reached over ssh alone: all of it, under `/ssh/<host>`.
+    public static func machine(named name: String, sshHost: String, home: String?) -> Location {
+        Location(name: name, localRoot: sshPrefix + sshHost, remoteRoot: "/", sshHost: sshHost,
+                 aliases: name == sshHost ? [] : [name], home: home)
+    }
+
+    /// True when the location is a whole machine rather than one folder of it.
+    public var isWholeMachine: Bool { remoteRoot == "/" }
 
     public func holds(local path: String) -> Bool { Self.isUnder(path, localRoot) }
 
     /// `/Volumes/dev/a.md` -> `/home/marko/dev/a.md`
     public func remotePath(forLocal path: String) -> String? {
         guard let remoteRoot, holds(local: path) else { return nil }
-        return remoteRoot + path.dropFirst(localRoot.count)
+        let rest = path.dropFirst(localRoot.count)
+        if remoteRoot == "/" { return rest.isEmpty ? "/" : String(rest) }
+        return remoteRoot + rest
     }
 
     /// `/home/marko/dev/a.md` -> `/Volumes/dev/a.md`
     public func localPath(forRemote path: String) -> String? {
         guard let remoteRoot, Self.isUnder(path, remoteRoot) else { return nil }
+        if remoteRoot == "/" { return path == "/" ? localRoot : localRoot + path }
         return localRoot + path.dropFirst(remoteRoot.count)
     }
 
@@ -54,7 +78,7 @@ public struct Location: Codable, Equatable, Identifiable {
     }
 
     static func isUnder(_ path: String, _ root: String) -> Bool {
-        path == root || path.hasPrefix(root + "/")
+        root == "/" ? path.hasPrefix("/") : (path == root || path.hasPrefix(root + "/"))
     }
 
     private static func trimmed(_ path: String) -> String {

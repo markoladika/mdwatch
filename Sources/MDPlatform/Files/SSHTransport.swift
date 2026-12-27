@@ -91,6 +91,8 @@ final class SSHTransport: FileTransport {
                     if not n.startswith(".") and n.lower().endswith(ext): names.append(os.path.join(d,n)[len(root)+1:])
             c=zlib.compressobj(9,zlib.DEFLATED,-15)
             o={"index":base64.b64encode(c.compress("\n".join(names).encode())+c.flush()).decode()}
+        elif op=="home":
+            o={"home":os.path.expanduser("~")}
         elif op=="share":
             import subprocess
             t=subprocess.run(["testparm","-s","--section-name",r["name"]],capture_output=True,text=True).stdout
@@ -186,6 +188,11 @@ final class SSHTransport: FileTransport {
     }
 
     private static let skippedFolders = ["node_modules", "_worktrees", "venv", "dist", "build", "target", "logs"]
+
+    /// The user's home folder on that machine. Also the cheapest proof that it can be reached.
+    func home() throws -> String {
+        (try call(["op": "home"])["home"] as? String) ?? ""
+    }
 
     /// The folder a file share of this name serves on that machine, or nil when it has none.
     func sharePath(_ share: String) throws -> String? {

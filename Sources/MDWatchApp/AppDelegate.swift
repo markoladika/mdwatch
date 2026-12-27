@@ -174,10 +174,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         restoreLastDocument()
         Foreground.activate()
 
-        watchdog.start()
+        if Automation.isEnabled { watchdog.start() }   // a measuring tool for test runs, not for daily use
         Automation.listen { [weak self] in self?.automate($0) }
         // One runloop turn later: the window is up and the main thread is free again.
         DispatchQueue.main.async { EventLog.emit("launch.ready", ["ms": EventLog.uptimeMs]) }
+    }
+
+    /// Coming to the front is when to look at what nothing reports on: a mounted drive
+    /// whose server sends no notices, a machine whose connection dropped. No timer does it.
+    func applicationDidBecomeActive(_ notification: Notification) {
+        monitor.refresh()
     }
 
     private func buildWindow() {

@@ -2,7 +2,7 @@ import XCTest
 @testable import MDPlatform
 import MDCore
 
-// The one watcher, against real files. T1.5 and T1.6 of the plan.
+// The one watcher, against real files. It is told about changes; it never polls.
 
 final class LibraryMonitorTests: XCTestCase {
 
@@ -15,7 +15,7 @@ final class LibraryMonitorTests: XCTestCase {
     }
 
     private func monitor(_ urls: [URL]) -> (LibraryMonitor, Seen) {
-        let monitor = LibraryMonitor(fileSystem: fs, tick: 0.1)
+        let monitor = LibraryMonitor(fileSystem: fs)
         let seen = Seen()
         monitor.onUpdate = { changed, missing in
             seen.changed += changed.map(\.lastPathComponent)
@@ -33,7 +33,7 @@ final class LibraryMonitorTests: XCTestCase {
         wait(for: [done], timeout: seconds + 2)
     }
 
-    private func waitUntil(_ what: String, timeout: TimeInterval = 1.0, _ condition: @escaping () -> Bool) {
+    private func waitUntil(_ what: String, timeout: TimeInterval = 2.0, _ condition: @escaping () -> Bool) {
         let deadline = Date().addingTimeInterval(timeout)
         while !condition() && Date() < deadline { settle(0.05) }
         XCTAssertTrue(condition(), "\(what) within \(timeout)s")
@@ -102,20 +102,44 @@ final class LibraryMonitorTests: XCTestCase {
         waitUntil("both reported") { Set(seen.changed) == ["f17.md", "f140.md"] }
     }
 
-    /// T1.6 — one timer however many files, one queue per way of reaching them.
-    func testOneTimerAndOneQueuePerTransport() {
+    /// No timer at all: this Mac's files are reported by the system's file events.
+    func testNothingIsPolled() {
         let folder = TempFolder()
-        let files = (0..<40).map { folder.write("f\($0).md", "x") }
-        let (monitor, _) = monitor(files + [URL.file("/Volumes/not-there-a/x.md"), URL.file("/Volumes/not-there-a/y.md")])
+        let (monitor, _) = monitor((0..<40).map { folder.write("f\($0).md", "x") })
         defer { monitor.stop() }
-
         let asked = expectation(description: "diagnostics")
-        monitor.diagnostics { timers, groups in
-            XCTAssertEqual(timers, 1)
-            XCTAssertEqual(groups, ["/Volumes/not-there-a", "local"])
+        monitor.diagnostics { timers, groups, push in
+            XCTAssertEqual(timers, 0)
+            XCTAssertEqual(groups, ["local"])
+            XCTAssertEqual(push, ["local"])
             asked.fulfill()
         }
         wait(for: [asked], timeout: 2)
+    }
+
+    /// What nothing reports on is looked at when asked — which the app does on coming to
+    /// the front.
+    func testRefreshLooksAtEverythingOnce() {
+        let folder = TempFolder()
+        let file = folder.write("a.md", "one")
+        let (monitor, seen) = monitor([file])
+        defer { monitor.stop() }
+        monitor.stop()                       // no events any more
+        monitor.watch([file]); settle(0.6)
+        folder.write("a.md", "one two")
+        monitor.refresh()
+        waitUntil("found on refresh", timeout: 2) { seen.changed.contains("a.md") }
+    }
+
+    /// Renaming the folder a file is in says nothing to the file itself.
+    func testRenamingTheFolderAboveMarksTheFileMissing() throws {
+        let folder = TempFolder()
+        try FileManager.default.createDirectory(at: folder.url.appendingPathComponent("proj/plans"), withIntermediateDirectories: true)
+        let file = folder.write("proj/plans/a.md", "one")
+        let (monitor, seen) = monitor([file])
+        defer { monitor.stop() }
+        try FileManager.default.moveItem(at: folder.url.appendingPathComponent("proj"), to: folder.url.appendingPathComponent("renamed"))
+        waitUntil("marked missing", timeout: 3) { seen.missing == ["a.md"] }
     }
 
     func testAFileNoLongerWatchedIsNoLongerReported() {

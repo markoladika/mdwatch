@@ -76,6 +76,23 @@ final class OpenRouter {
     /// Finds what `text` could mean, off the main thread. Nil when it is not a path at all.
     func resolve(_ text: String, completion: @escaping (ResolveOutcome?) -> Void) {
         guard let query = PathInput.parse(text) else { completion(nil); return }
+
+        // The text names a machine nothing here knows yet. If this Mac has ssh access to
+        // it, that is all that is needed: it becomes a location, and the search goes on.
+        if let host = query.host, !locations.all.contains(where: { $0.answers(to: host) }) {
+            fs.run(deadline: 12, { [fs] in fs.sshAccess(to: host) }) { [weak self] result in
+                guard let self else { return }
+                guard case .success(let access?) = result else {
+                    completion(ResolveOutcome(tried: ["No ssh access to \u{201C}\(host)\u{201D}. It opens once `ssh \(host)` works from Terminal without asking for a password."]))
+                    return
+                }
+                self.locations.replaceAll(self.locations.all + [.machine(named: host, sshHost: access.sshHost, home: access.home)])
+                EventLog.emit("locations.added", ["name": host, "ssh": access.sshHost])
+                self.resolve(text, completion: completion)
+            }
+            return
+        }
+
         let context = self.context
         let probe = ResolveProbeAdapter(fileSystem: fs)
         // Longer than a plain read: a search of another machine is allowed three seconds

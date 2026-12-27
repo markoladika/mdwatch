@@ -14,8 +14,9 @@ public enum VolumePath {
     /// `/Volumes/dev/a/b.md` -> `/Volumes/dev`. Nil for paths outside `/Volumes`.
     public static func root(for url: URL) -> String? {
         let parts = url.pathComponents
-        guard parts.count >= 3, parts[1] == "Volumes" else { return nil }
-        return "/Volumes/" + parts[2]
+        // A mounted drive, or a machine reached over ssh (`/ssh/<host>`, Locations.swift).
+        guard parts.count >= 3, parts[1] == "Volumes" || parts[1] == "ssh" else { return nil }
+        return "/" + parts[1] + "/" + parts[2]
     }
 
     public static func isOnAVolume(_ url: URL) -> Bool { root(for: url) != nil }

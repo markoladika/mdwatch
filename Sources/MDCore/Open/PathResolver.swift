@@ -181,6 +181,7 @@ public enum PathResolver {
 public extension Location {
     /// `/home/marko` for a remote root of `/home/marko/dev` — where `~` points on that machine.
     var remoteHome: String? {
+        if let home { return home }
         guard let parts = remoteRoot?.split(separator: "/"), parts.count >= 2,
               ["home", "Users"].contains(String(parts[0])) else { return nil }
         return "/" + parts[0] + "/" + parts[1]
