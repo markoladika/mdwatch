@@ -168,7 +168,6 @@ public final class SettingsWindowController: NSWindowController {
 
     public func present() {
         showWindow(nil)
-        window?.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        Foreground.show(window)
     }
 }

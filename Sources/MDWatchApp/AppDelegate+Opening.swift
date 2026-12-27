@@ -22,8 +22,7 @@ extension AppDelegate {
             if url.scheme == "mdwatch" { handleLink(url) }
             else if FileTypes.isSupported(url) { router.open(text: url.path, from: "finder") }   // REQ-109
         }
-        NSApp.activate(ignoringOtherApps: true)
-        window?.makeKeyAndOrderFront(nil)
+        Foreground.show(window)
     }
 
     /// `mdwatch://open?path=…&line=…` · `mdwatch://new?dir=…`
@@ -89,8 +88,7 @@ extension AppDelegate {
         }
         selectDocument(url)
         sidebar.mark(url)
-        NSApp.activate(ignoringOtherApps: true)
-        window?.makeKeyAndOrderFront(nil)
+        Foreground.show(window)
     }
 
     // MARK: - New file — one keystroke, no prompt
@@ -162,7 +160,7 @@ extension AppDelegate {
     @objc func openTextService(_ pasteboard: NSPasteboard, userData: String, error: AutoreleasingUnsafeMutablePointer<NSString>) {
         guard let text = pasteboard.string(forType: .string), !text.isEmpty else { return }
         router.open(text: text, from: "service")
-        NSApp.activate(ignoringOtherApps: true)
+        Foreground.activate()
     }
 
     /// Right-click a folder in Finder -> Services -> New Markdown File in MDWatch.
@@ -171,7 +169,7 @@ extension AppDelegate {
         guard let folder = urls.first else { return }
         // A file was selected rather than a folder: make the new one beside it.
         newFile(in: folder.hasDirectoryPath ? folder : folder.deletingLastPathComponent())
-        NSApp.activate(ignoringOtherApps: true)
+        Foreground.activate()
     }
 }
 

@@ -131,6 +131,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         editor.onSaveRequested = { [weak self] in self?.saver.save() }       // REQ-123
         editor.onHomeAction = { [weak self] action, path in self?.handleHome(action, path) }
         editor.onBannerAction = { [weak self] in self?.stripAction($0) }
+        bridge.onFilesDropped = { [weak self] urls in
+            // Dropped on the window: place and show each, in the order dropped, so the
+            // last one is the one left on screen. These are real files handed over by the
+            // system — there is nothing to search for, and searching each separately let
+            // them finish in any order.
+            for url in urls {
+                EventLog.emit("open.route", ["source": "drop", "text": url.path])
+                self?.show(Resolution(url: url, via: "drop"))
+            }
+        }
         settings.onChange = { [weak self] in self?.applySettings() }
         store.onLoadFailure = { [weak self] message in self?.dialogs.presentError(message) }
 
@@ -162,7 +172,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         startWatchingLibrary()
         reconnectVolumes()                   // REQ-1760 — in the background
         restoreLastDocument()
-        NSApp.activate(ignoringOtherApps: true)
+        Foreground.activate()
 
         watchdog.start()
         Automation.listen { [weak self] in self?.automate($0) }
@@ -190,7 +200,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.toolbar = toolbar.toolbar
         window.toolbarStyle = .unifiedCompact                 // REQ-1405
         window.titleVisibility = .hidden                      // REQ-1625 — ours is styled
-        window.makeKeyAndOrderFront(nil)
+        Foreground.show(window)
 
         // REQ-1516 — restore collapse AFTER the split view is on screen. Setting it
         // before the hierarchy loads leaves the divider in a state the toggle cannot

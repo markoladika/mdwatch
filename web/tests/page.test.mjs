@@ -131,6 +131,22 @@ test("after a switch to dark, headings in the source view are light, not dark on
   await page.page.evaluate(() => { setTheme("light", false); setMode("preview"); });
 });
 
+test("home page: the Start buttons share one row, and so do the shortcuts", async () => {
+  await page.page.evaluate(() => { setBanner(null); clearDoc(); });
+  for (const selector of ["#home .actions button", "#home .keys span"]) {
+    const tops = await page.page.evaluate((s) =>
+      Array.from(document.querySelectorAll(s)).map((e) => Math.round(e.getBoundingClientRect().top)), selector);
+    assert.ok(tops.length >= 5, selector);
+    assert.equal(new Set(tops).size, 1, `${selector} is on ${new Set(tops).size} rows: ${tops}`);
+  }
+  // narrow window: they may wrap, but nothing is cut off and no label breaks
+  await page.page.setViewportSize({ width: 520, height: 800 });
+  const cut = await page.page.evaluate(() => Array.from(document.querySelectorAll("#home .actions button, #home .keys span"))
+    .filter((e) => e.getBoundingClientRect().right > window.innerWidth || e.getBoundingClientRect().height > 40).length);
+  assert.equal(cut, 0);
+  await page.page.setViewportSize({ width: 1100, height: 800 });
+});
+
 test("the status strip takes its own room instead of covering the document", async () => {
   await page.load("# A\n\nBody\n");
   const before = await page.page.evaluate(() => document.getElementById("app").getBoundingClientRect().top);

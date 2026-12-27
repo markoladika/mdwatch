@@ -129,3 +129,20 @@ def T5_2b():
         subprocess.run(["defaults", "delete", suite], capture_output=True)
     finally:
         ws.close()
+
+
+def T5_5():
+    """Files dropped on the window open through the same route; the last one dropped is the one shown"""
+    ws = Workspace()
+    try:
+        a = ws.file("drop/A.md"); b = ws.file("drop/B.md")
+        with App() as app:
+            app.wait("launch.ready", timeout=5)
+            app.send("automation/drop", paths=a + "\n" + b)
+            app.wait("open.done", lambda e: e["path"] == b, 6)
+            sources = [e["source"] for e in app.events if e["e"] == "open.route"]
+            check(sources == ["drop", "drop"], f"sources: {sources}")
+            library = app.library()["containers"]
+            check(len(library) == 1 and library[0]["paths"] == [a, b], f"library: {library}")
+    finally:
+        ws.close()

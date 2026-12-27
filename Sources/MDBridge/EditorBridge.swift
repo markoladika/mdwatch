@@ -55,6 +55,35 @@ public struct Banner: Equatable {
     }
 }
 
+/// The web view, with one addition: a Markdown file dragged onto it is a request to OPEN
+/// that file, not content for the page. Left to itself a web view would try to navigate
+/// to a dropped file, or insert it into the document being edited.
+final class DropWebView: WKWebView {
+
+    var onFilesDropped: (([URL]) -> Void)?
+
+    private func documents(in info: NSDraggingInfo) -> [URL] {
+        let urls = info.draggingPasteboard.readObjects(forClasses: [NSURL.self],
+                                                       options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        return FileTypes.filter(urls)
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        documents(in: sender).isEmpty ? super.draggingEntered(sender) : .copy
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        documents(in: sender).isEmpty ? super.draggingUpdated(sender) : .copy
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let dropped = documents(in: sender)
+        guard !dropped.isEmpty else { return super.performDragOperation(sender) }   // an image, text: the editor's
+        onFilesDropped?(dropped)
+        return true
+    }
+}
+
 public final class EditorBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
 
     /// Contract version. Bump when the message shape changes (REQ-703).
@@ -64,6 +93,8 @@ public final class EditorBridge: NSObject, WKScriptMessageHandler, WKNavigationD
 
     public let webView: WKWebView
     public var onMessage: ((EditorMessage) -> Void)?
+    /// Markdown files were dragged onto the document area or the home screen.
+    public var onFilesDropped: (([URL]) -> Void)?
     /// The web layer's answer to `automationReport(id)`. Used only by the automation door.
     public var onAutomationReport: (([String: Any]) -> Void)?
 
@@ -74,10 +105,12 @@ public final class EditorBridge: NSObject, WKScriptMessageHandler, WKNavigationD
         let config = WKWebViewConfiguration()
         let controller = WKUserContentController()
         config.userContentController = controller
-        webView = WKWebView(frame: .zero, configuration: config)
+        let view = DropWebView(frame: .zero, configuration: config)
+        webView = view
 
         super.init()
 
+        view.onFilesDropped = { [weak self] in self?.onFilesDropped?($0) }
         controller.add(self, name: Self.handlerName)
         webView.navigationDelegate = self
         // REQ-305 — read access confined to the bundled Resources directory.

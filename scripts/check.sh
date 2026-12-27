@@ -22,7 +22,7 @@ step "web bundle is current" bash -c 'cd web && cp ../Resources/cm-markdown.min.
 step "page tests (WebKit)" bash -c 'cd web && npm run test:page --silent 2>&1 | grep -E "^ℹ (tests|pass|fail)|^✖"; test "${PIPESTATUS[0]}" -eq 0'
 
 if [ "${1:-}" != "--fast" ]; then
-  step "corpus of real files" bash -c 'cd web && node tests/corpus.mjs 2>&1 | grep -E "^files|^T3|^PASS|^FAIL"; test "${PIPESTATUS[0]}" -eq 0'
+  step "corpus of real files" bash -c 'cd web && node tests/corpus.mjs --extra "$HOME/dev/producting.ai/orchestration" --limit 150 2>&1 | grep -E "^files|^T3|^PASS|^FAIL"; test "${PIPESTATUS[0]}" -eq 0'
   step "build" bash -c './build.sh >/dev/null'
   step "app scenarios" python3 scripts/smoke/run.py
 fi

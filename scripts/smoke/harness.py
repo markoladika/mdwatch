@@ -78,6 +78,10 @@ class App:
         for key, value in self._settings.items():
             self._write(key, value)
         env = dict(os.environ, MDWATCH_DEFAULTS_SUITE=self.suite, **self._env)
+        # In the background unless asked otherwise: the test app never comes to the front
+        # and never takes the keyboard, so the Mac stays usable while the scenarios run.
+        if os.environ.get("MDWATCH_FOREGROUND") != "1":
+            env["MDWATCH_BACKGROUND"] = "1"
         if self._automation:
             env["MDWATCH_AUTOMATION"] = "1"
         self.started = time.time()
@@ -91,8 +95,8 @@ class App:
     def _start_cold(self, env):
         """Launch Services starts the app and hands it `cold`; its log goes to a file."""
         self._log = tempfile.NamedTemporaryFile(prefix="mdw-smoke-", suffix=".log", delete=False).name
-        command = ["open", "-n", "-a", BUNDLE, "--stderr", self._log]
-        for key in ("MDWATCH_DEFAULTS_SUITE", "MDWATCH_AUTOMATION"):
+        command = ["open", "-g", "-n", "-a", BUNDLE, "--stderr", self._log]
+        for key in ("MDWATCH_DEFAULTS_SUITE", "MDWATCH_AUTOMATION", "MDWATCH_BACKGROUND"):
             if key in env:
                 command += ["--env", f"{key}={env[key]}"]
         subprocess.run(command + [self._cold], check=True)
@@ -111,7 +115,7 @@ class App:
 
     def hand(self, target):
         """Hands the running app a file or a link, the way Finder or a click does."""
-        subprocess.run(["open", "-a", BUNDLE, target], check=True)
+        subprocess.run(["open", "-g", "-a", BUNDLE, target], check=True)
 
     def _write(self, key, value):
         subprocess.run(["defaults", "write", self.suite, key, "-string", value], check=True)

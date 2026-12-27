@@ -155,7 +155,7 @@ public final class QuickOpenPanel: NSObject, NSTextFieldDelegate,
         } else {
             p.center()
         }
-        p.makeKeyAndOrderFront(nil)
+        Foreground.show(p)
         p.makeFirstResponder(field)
         resignObserver = NotificationCenter.default.addObserver(
             forName: NSWindow.didResignKeyNotification, object: p, queue: .main) { [weak self] _ in
@@ -177,7 +177,7 @@ public final class QuickOpenPanel: NSObject, NSTextFieldDelegate,
         debounce?.cancel()
         // Give focus back explicitly. `orderOut` only removes the panel; it does not
         // promote anything in its place, so without this NSApp.keyWindow is nil.
-        parentWindow?.makeKeyAndOrderFront(nil)
+        Foreground.show(parentWindow)
     }
 
     // MARK: - Query

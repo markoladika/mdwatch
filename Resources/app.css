@@ -61,7 +61,7 @@ html, body { margin:0; padding:0; height:100%; background: var(--surface); }
   overflow-y:auto; background: var(--surface);
   font: 13px -apple-system, system-ui, sans-serif; color: var(--text-primary);
 }
-#home { width:100%; max-width:560px; padding:56px 32px 40px; }
+#home { width:100%; max-width:780px; padding:56px 32px 40px; }
 #home .brand { display:flex; align-items:center; gap:15px; margin-bottom:32px; }
 /* drop-shadow, not box-shadow: box-shadow follows the SVG's bounding box and
    draws a square edge around artwork that is inset by 6%. */
@@ -88,7 +88,12 @@ html, body { margin:0; padding:0; height:100%; background: var(--surface); }
   overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
 }
 #home .row .tag { flex:none; color: var(--accent-deep); font-size:11px; font-weight:600; }
+/* One row at any normal window width. On a very narrow window they wrap rather than
+   being cut off — but a button's label never breaks. */
 #home .actions { display:flex; gap:8px; flex-wrap:wrap; }
+#home .actions button { white-space:nowrap; }
+#home .keys { display:flex; flex-wrap:wrap; column-gap:16px; row-gap:6px; }
+#home .keys span { white-space:nowrap; }   /* a key and its label stay together */
 #home .actions button {
   font: inherit; padding:6px 12px; border-radius:6px;
   border:1px solid var(--border); background: var(--surface-sunken);
