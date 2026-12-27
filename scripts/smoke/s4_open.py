@@ -1,6 +1,6 @@
 """S4 — open anything: every form a path arrives in, on this Mac and on s20."""
 import os, time, urllib.parse
-from harness import App, Workspace, Server, S20, Failure, check
+from harness import App, Workspace, Server, S20, S20_SOURCE, S20_ADDRESS, Failure, check
 
 
 def _need_server():
@@ -97,7 +97,7 @@ def T4_6():
         location = again.library()["locations"][0]
         check(location["remoteRoot"] == "/home/marko/dev" and location["sshHost"] == "s20-raw", f"{location}")
     # with nothing configured, and a mount the app has seen: discovered
-    with App(settings={"volumeSources": '{"/Volumes/dev":"//marko@100.64.0.20/dev|smbfs"}'}) as fresh:
+    with App(settings={"volumeSources": '{"/Volumes/dev":"//' + S20_SOURCE + '/dev|smbfs"}'}) as fresh:
         fresh.wait("launch.ready", timeout=5)
         found = fresh.wait("locations.discovered", timeout=20)
         location = fresh.library()["locations"][0]
@@ -222,7 +222,7 @@ def T4_12():
 
             app.send("automation/strip", action="machines")          # "Look on Another Machine…"
             time.sleep(0.5)
-            app.send("automation/machines", paste="ssh marko@100.64.0.20")    # what the user has at hand
+            app.send("automation/machines", paste="ssh " + S20_SOURCE)    # what the user has at hand
             app.wait("locations.added", timeout=15)
             app.wait("open.done", lambda e: e["path"].endswith("/first.md") and e["path"].startswith("/ssh/"), 12)
 
@@ -232,7 +232,7 @@ def T4_12():
             app.send("automation/open", path=second)
             done = app.wait("open.done", lambda e: e["path"].endswith("/second.md"), 12)
             machines = [l for l in app.library()["locations"] if l["sshHost"]]
-            check(len(machines) == 1 and machines[0]["name"] == "100.64.0.20", f"saved machines: {machines}")
+            check(len(machines) == 1 and machines[0]["name"] == S20_ADDRESS, f"saved machines: {machines}")
             suite = app.suite
             app.keep = True
         with App(suite=suite) as again:                              # and it is still saved after a relaunch

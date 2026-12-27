@@ -256,8 +256,19 @@ def forget(suite):
     shutil.rmtree(os.path.join(tempfile.gettempdir(), suite + "-versions"), ignore_errors=True)
 
 
+def _mount_source(point):
+    """`user@address` of the share mounted at `point`, read from this Mac — the test
+    machine's address is not written into the repository."""
+    for line in subprocess.run(["mount"], capture_output=True, text=True).stdout.splitlines():
+        if f" on {point} (" in line and line.startswith("//"):
+            return line[2:].split("/", 1)[0]
+    return os.environ.get("MDWATCH_TEST_SERVER", "user@server.invalid")
+
+
+S20_SOURCE = _mount_source("/Volumes/dev")
+S20_ADDRESS = S20_SOURCE.split("@")[-1]
 S20 = {"name": "s20", "localRoot": "/Volumes/dev", "remoteRoot": "/home/marko/dev",
-       "mountURL": "smb://marko@100.64.0.20/dev", "sshHost": "s20-raw"}
+       "mountURL": f"smb://{S20_SOURCE}/dev", "sshHost": "s20-raw"}
 
 
 class Server:
